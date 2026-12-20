@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import type { Change, Inputs, Outputs } from '../shared/task-types.ts'
 import { runProcess, type ProcessOptions } from './process.ts'
 import { isSecret, matches } from './workspace.ts'
 
@@ -11,10 +12,6 @@ const MAX_NEW_FILES = 2_000
 const MAX_PATCH_BYTES = 5_000_000
 
 const SKIP = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.git', '.DS_Store']
-
-export type Inputs = { files: { path: string; bytes: number }[]; leftOut: { path: string; reason: string }[] }
-export type Change = { path: string; kind: 'added' | 'changed' | 'deleted' }
-export type Outputs = { changes: Change[]; discarded: { path: string; reason: string }[] }
 
 /**
  * A private git history that records what went in and what came out. It is stored apart from the working copy, so
@@ -179,11 +176,18 @@ export class Snapshot {
     return patch
   }
 
-  /** Writes the recorded changes into `folder`, all or nothing. Uses the private git, so your repository's index stays as it is. */
-  async apply(folder: string) {
-    const patch = path.join(path.dirname(this.repo), 'changes.patch')
-    await this.git(['apply', '--check', patch], folder)
-    await this.git(['apply', patch], folder)
+  /**
+   * Writes the recorded changes into `folder`, or takes them out again, all or nothing. Uses the private git, so your
+   * repository's index stays as it is.
+   */
+  async apply(folder: string, undo = false) {
+    const args = ['apply', ...(undo ? ['-R'] : []), path.join(path.dirname(this.repo), 'changes.patch')]
+    try {
+      await this.git([...args, '--check'], folder)
+    } catch (e) {
+      throw new Error(`Nothing was written, because the changes no longer fit your folder. Its files were probably edited since. ${(e as Error).message}`)
+    }
+    await this.git(args, folder)
   }
 }
 

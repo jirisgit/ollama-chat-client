@@ -6,7 +6,8 @@ import { currentOllama, DATA_DIR } from './config.ts'
 import { checkDocker } from './container.ts'
 import { Ollama } from './ollama.ts'
 import { Snapshot } from './snapshot.ts'
-import { applyTask, loadResult, runTask, taskDir, type TaskResult } from './task.ts'
+import type { TaskResult } from '../shared/task-types.ts'
+import { applyTask, loadResult, runTask, taskDir, undoTask } from './task.ts'
 import { clean, shorten } from './text.ts'
 
 const HELP = `Runs a model on a copy of a project folder, inside a sealed container.
@@ -16,6 +17,7 @@ const HELP = `Runs a model on a copy of a project folder, inside a sealed contai
   npm run agent -- list                                 earlier tasks
   npm run agent -- show <id>                            result and changes of a task
   npm run agent -- apply <id>                           copy the changes into the project folder
+  npm run agent -- undo <id>                            take applied changes out again
 
 Options for run:
   --task-file <file>   read the task from a file
@@ -135,6 +137,8 @@ async function main() {
   } else if (command === 'apply') {
     const { folder, changes } = await applyTask(target)
     out(`Changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'} in ${folder}\n`)
+  } else if (command === 'undo') {
+    out(`Took the changes out of ${(await undoTask(target)).folder}\n`)
   } else fail(`Unknown command ${command}. Try --help.`)
 }
 

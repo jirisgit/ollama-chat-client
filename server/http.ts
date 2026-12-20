@@ -3,7 +3,9 @@ import https from 'node:https'
 import { currentOllama, normalizeUrl, saveOllamaUrl } from './config.ts'
 import { dismissDownload, listDownloads, startDownload } from './downloads.ts'
 import { LibraryError, listVariants, searchLibrary } from './library.ts'
+import { listFolders, listTasks, previewFolder, removeTask, startTask, stopTask, taskDetails, taskInput } from './runs.ts'
 import { dockerStatus, findServers, testOllama } from './setup.ts'
+import { applyTask, undoTask } from './task.ts'
 import type { SetupStatus } from '../shared/setup-types.ts'
 
 /** The parts of Ollama's API that are passed on. Downloads have their own route below, and deleting models has none. */
@@ -32,13 +34,13 @@ function send(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data))
 }
 
-async function readJson(req: IncomingMessage) {
+async function readJson(req: IncomingMessage, max = 10_000) {
   // A page on another site can't send this type without asking first.
   if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('Expected JSON')
   let body = ''
   for await (const chunk of req) {
     body += chunk
-    if (body.length > 10_000) throw new Error('Request too large')
+    if (body.length > max) throw new Error('Request too large')
   }
   return JSON.parse(body) as Record<string, unknown>
 }
@@ -111,17 +113,43 @@ async function setup(req: IncomingMessage, res: ServerResponse, action: string, 
   return send(res, 404, { error: 'Not found' })
 }
 
-/** Answers /ollama and /setup. Returns false for everything else, which is then up to the caller. */
+/** Starts and shows tasks. These can read and write project folders, so they are only for this computer, like the setup. */
+async function agent(req: IncomingMessage, res: ServerResponse, action: string, query: URLSearchParams) {
+  if (!isLocal(req)) return send(res, 403, { error: 'Projects are only available on the computer that runs this app' })
+  const call = `${req.method} ${action}`
+  const id = async () => String((await readJson(req)).id ?? '')
+  const answer = async (): Promise<unknown> => {
+    if (call === 'GET tasks') return listTasks()
+    if (call === 'GET task') return taskDetails(query.get('id') ?? '', Math.max(0, Number(query.get('after')) || 0))
+    if (call === 'GET preview') return previewFolder(query.get('folder') ?? '', query.getAll('include'))
+    if (call === 'GET folders') return listFolders(query.get('path') ?? '')
+    if (call === 'POST run') return { id: await startTask(taskInput(await readJson(req, 200_000))) }
+    if (call === 'POST stop') return stopTask(await id()), {}
+    if (call === 'POST apply') return await applyTask(await id()), {}
+    if (call === 'POST undo') return await undoTask(await id()), {}
+    if (call === 'POST remove') return await removeTask(await id()), {}
+  }
+  try {
+    const data = await answer()
+    return data ? send(res, 200, data) : send(res, 404, { error: 'Not found' })
+  } catch (e) {
+    return send(res, 400, { error: (e as Error).message })
+  }
+}
+
+const AREAS = { setup, agent }
+
+/** Answers /ollama, /setup and /agent. Returns false for everything else, which is then up to the caller. */
 export function handleApi(req: IncomingMessage, res: ServerResponse): boolean {
   const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost')
   const [, area, ...rest] = pathname.split('/')
-  if (area !== 'ollama' && area !== 'setup') return false
+  if (area !== 'ollama' && area !== 'setup' && area !== 'agent') return false
   if (!isOwnPage(req)) {
     send(res, 403, { error: 'Requests from other web sites are not allowed' })
     return true
   }
   const route = `/${rest.join('/')}`
-  if (area === 'setup') setup(req, res, rest.join('/'), searchParams).catch((e: Error) => (res.headersSent ? res.destroy() : send(res, 500, { error: e.message })))
+  if (area !== 'ollama') AREAS[area](req, res, rest.join('/'), searchParams).catch((e: Error) => (res.headersSent ? res.destroy() : send(res, 500, { error: e.message })))
   else if (FORWARDED.has(`${req.method} ${route}`)) forward(req, res, route)
   else send(res, 404, { error: 'This part of the Ollama API is not available here' })
   return true

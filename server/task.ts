@@ -1,60 +1,25 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import type { TaskInput, TaskResult } from '../shared/task-types.ts'
 import { DATA_DIR } from './config.ts'
 import { Container } from './container.ts'
 import { runLoop, type LoopOptions } from './loop.ts'
 import type { ModelInfo, Ollama, WireMessage } from './ollama.ts'
-import { Snapshot, type Outputs } from './snapshot.ts'
+import { StepRecord } from './record.ts'
+import { Snapshot } from './snapshot.ts'
 import { shorten } from './text.ts'
 import { Toolbox } from './tools.ts'
 import { Workspace } from './workspace.ts'
-
-/** Everything that decides what the model gets and what it may hand back. */
-export type TaskInput = {
-  folder: string
-  task: string
-  model: string
-  /** Only these files are copied in. Default: all except ignored files and files that may hold secrets. */
-  include?: string[]
-  /** Only these files may change. Default: all. */
-  allow?: string[]
-  /** Decides whether the task passed. Run by this program, not by the model. */
-  check?: string
-  /** Prepares the container, with network access and before the model starts. */
-  setup?: string
-  image?: string
-  maxSteps?: number
-  maxMinutes?: number
-  think?: boolean
-}
-
-export type CheckResult = { code: number; output: string }
-
-export type TaskResult = Outputs & {
-  id: string
-  folder: string
-  task: string
-  model: string
-  /** passed: the check succeeded. unverified: the model says it is done, but there was no check. */
-  status: 'passed' | 'unverified' | 'failed'
-  reason?: string
-  /** Something other than the model went wrong, for example Docker or the connection to Ollama. */
-  broken?: boolean
-  summary: string
-  check?: CheckResult & { command: string; passedBefore: boolean }
-  /** A model can make a check pass by weakening the test. */
-  changedTests: string[]
-  steps: number
-  outputTokens: number
-  seconds: number
-  applied?: string
-}
 
 /** The container, or a stand-in for tests. */
 export type Box = Pick<Container, 'exec' | 'seal' | 'remove'>
 export type StartBox = (id: string, work: string, image: string, setup: boolean, signal?: AbortSignal) => Promise<Box>
 
-export type TaskEvents = Pick<LoopOptions, 'onText' | 'onTurn' | 'onTool'> & { onStage?: (text: string) => void }
+export type TaskEvents = Pick<LoopOptions, 'onText' | 'onTurn' | 'onTool'> & {
+  onStage?: (text: string) => void
+  /** As soon as the task has an id. The record grows while it runs. */
+  onStart?: (id: string, record: StepRecord) => void
+}
 
 const CHECK_LIMIT_MS = 10 * 60_000
 const SETUP_LIMIT_MS = 20 * 60_000
@@ -69,8 +34,9 @@ export const taskDir = (id: string) => {
   return path.join(DATA_DIR, 'tasks', id)
 }
 
+/** Starts with the time, so ids sort by age. */
 const newId = () =>
-  new Date().toISOString().slice(0, 16).replace(/\D/g, '') + '-' + Math.random().toString(36).slice(2, 8).padEnd(6, '0')
+  new Date().toISOString().slice(0, 19).replace(/\D/g, '') + '-' + Math.random().toString(36).slice(2, 8).padEnd(6, '0')
 
 const isTest = (file: string) => /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.|(^|\/)test_/i.test(file)
 
@@ -109,7 +75,11 @@ export async function runTask(
   input: TaskInput, ollama: Ollama, events: TaskEvents = {}, stop?: AbortSignal, startBox: StartBox = Container.start,
 ): Promise<TaskResult> {
   const { folder, task, check, setup, allow = [], include = [], maxSteps = 30, maxMinutes = 45 } = input
-  const stage = events.onStage ?? (() => {})
+  const record = new StepRecord()
+  const stage = (text: string) => {
+    record.stage(text)
+    events.onStage?.(text)
+  }
   const model: ModelInfo = await ollama.info(input.model)
   if (!model.tools) throw new Error(`${input.model} can't use tools, so it can't work on files. Pick another model.`)
 
@@ -127,6 +97,10 @@ export async function runTask(
   }
 
   try {
+    await fs.mkdir(dir, { recursive: true })
+    // Tells other programs that this task is alive, and what it is about.
+    await save(dir, 'running.json', { pid: process.pid, input })
+    events.onStart?.(id, record)
     stage('Copying the files')
     const files = await snapshot.create(folder, include)
     stage(`Copied ${files.files.length} files, left out ${files.leftOut.length}`)
@@ -177,8 +151,15 @@ export async function runTask(
           chat: (request) => ollama.chat(request),
           runTool: (name, args, s) => tools.run(name, args, s),
           model, options, think: input.think, messages, steps, signal,
-          onText: events.onText,
-          onTool: events.onTool,
+          onText: (kind, text) => {
+            record.text(kind === 'content' ? 'text' : 'thinking', text)
+            events.onText?.(kind, text)
+          },
+          onCall: (name, args) => record.call(name, args),
+          onTool: (name, args, done, ms) => {
+            record.result(done.text, !!done.error, ms)
+            events.onTool?.(name, args, done, ms)
+          },
           onTurn: (turn) => {
             outputTokens += turn.outputTokens
             events.onTurn?.(turn)
@@ -225,14 +206,17 @@ export async function runTask(
     result.seconds = Math.round((performance.now() - started) / 1000)
     await fs.mkdir(dir, { recursive: true })
     await save(dir, 'transcript.json', messages)
+    await save(dir, 'steps.json', record.since())
+    await save(dir, 'input.json', input)
     await saveResult(result)
+    await fs.rm(path.join(dir, 'running.json'), { force: true })
     // The private history still has every file.
     await fs.rm(snapshot.work, { recursive: true, force: true, maxRetries: 5 })
   }
   return result
 }
 
-/** Copies the recorded changes into the project folder. The only place that writes there. */
+/** Copies the recorded changes into the project folder. Only this and undoTask write there. */
 export async function applyTask(id: string) {
   const result = await loadResult(id)
   if (result.status === 'failed') throw new Error(`Task ${id} failed, so its changes are not applied. You can read them in ${path.join(taskDir(id), 'changes.patch')}`)
@@ -240,5 +224,14 @@ export async function applyTask(id: string) {
   if (!result.changes.length) throw new Error(`Task ${id} changed no files`)
   await new Snapshot(taskDir(id)).apply(result.folder)
   await saveResult({ ...result, applied: new Date().toISOString() })
+  return result
+}
+
+/** Takes the changes of an applied task out of the project folder again. */
+export async function undoTask(id: string) {
+  const result = await loadResult(id)
+  if (!result.applied) throw new Error(`Task ${id} is not applied`)
+  await new Snapshot(taskDir(id)).apply(result.folder, true)
+  await saveResult({ ...result, applied: undefined })
   return result
 }

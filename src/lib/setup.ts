@@ -1,15 +1,7 @@
+import { ask as send } from '@/lib/api'
 import type { DockerStatus, Download, FoundServer, LibraryModel, OllamaStatus, SetupStatus, Variant } from '../../shared/setup-types'
 
-async function ask<T>(path: string, body?: object): Promise<T> {
-  const res = await fetch(`/setup/${path}`, body && {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }).catch(() => {
-    throw new Error('No answer from the app\'s server. Is it still running?')
-  })
-  const data = await res.json().catch(() => undefined)
-  if (!res.ok || !data) throw new Error(data?.error ?? 'The app\'s server gave no usable answer. Restart the app.')
-  return data as T
-}
+const ask = <T>(path: string, body?: object) => send<T>(`/setup/${path}`, body)
 
 /** Fails when the page is opened from another computer, which can't change the setup. */
 export const getSetup = () => ask<SetupStatus>('status')

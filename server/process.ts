@@ -82,3 +82,13 @@ export function runProcess(file: string, args: string[], options: ProcessOptions
     child.stdin.end(input ?? '')
   })
 }
+
+/** Whether the program with this process id still runs. */
+export const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}

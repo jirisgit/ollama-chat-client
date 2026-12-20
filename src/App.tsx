@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Boxes, Download, LoaderCircle, Moon, Settings, Sun } from 'lucide-react'
+import { Boxes, Download, FolderCode, LoaderCircle, MessageSquare, Moon, Settings, Sun } from 'lucide-react'
 import { ChatTabs } from '@/components/chat-tabs'
 import { ChatView } from '@/components/chat-view'
 import { ModelsDialog } from '@/components/models-dialog'
+import { ProjectsView } from '@/components/projects-view'
 import { SetupDialog } from '@/components/setup-dialog'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
@@ -11,6 +12,8 @@ import { useDownloads } from '@/lib/downloads'
 import { downloadChat } from '@/lib/export'
 import { listModels, type Model } from '@/lib/ollama'
 import { getSetup } from '@/lib/setup'
+import { useTasks } from '@/lib/tasks'
+import { cn } from '@/lib/utils'
 
 function toggleTheme() {
   const dark = document.documentElement.classList.toggle('dark')
@@ -18,6 +21,7 @@ function toggleTheme() {
 }
 
 const SETUP_SEEN = 'ollama-setup-seen'
+const VIEW = 'ollama-view'
 
 export default function App() {
   const { chats, activeId, canReopen, ...actions } = useChats()
@@ -28,6 +32,8 @@ export default function App() {
   const [canSetUp, setCanSetUp] = useState<boolean>()
   const [modelsOpened, setModelsOpened] = useState(false)
   const [setupOpened, setSetupOpened] = useState(false)
+  const [setupStep, setSetupStep] = useState(0)
+  const [view, setView] = useState(() => (localStorage.getItem(VIEW) === 'projects' ? 'projects' : 'chats'))
   const [setupSeen, setSetupSeen] = useState(() => !!localStorage.getItem(SETUP_SEEN))
   // Opens by itself if there is nothing to chat with, until it was closed once.
   if (canSetUp && !setupSeen && !setupOpened && !loading && models.length === 0) setSetupOpened(true)
@@ -45,6 +51,17 @@ export default function App() {
   }, [])
   useEffect(refreshModels, [refreshModels])
   const downloads = useDownloads(!!canSetUp, refreshModels)
+  const tasks = useTasks(!!canSetUp)
+  // Projects need the same access to this computer as the setup.
+  const projects = view === 'projects' && !!canSetUp
+  const show = (next: 'chats' | 'projects') => {
+    localStorage.setItem(VIEW, next)
+    setView(next)
+  }
+  const openSetup = (step = 0) => {
+    setSetupStep(step)
+    setSetupOpened(true)
+  }
   useEffect(() => {
     getSetup().then(() => setCanSetUp(true), () => setCanSetUp(false))
   }, [])
@@ -61,23 +78,39 @@ export default function App() {
   return (
     <Tabs value={activeId} onValueChange={actions.select} className="h-dvh gap-0">
       <header className="flex items-center gap-2 border-b px-3 py-2">
-        <ChatTabs
-          chats={chats}
-          canReopen={canReopen}
-          onAdd={actions.add}
-          onClose={actions.close}
-          onReopen={actions.reopen}
-        />
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Export chat as Markdown"
-          title="Export chat as Markdown"
-          disabled={chat.messages.length === 0}
-          onClick={() => downloadChat(chat)}
-        >
-          <Download />
-        </Button>
+        {canSetUp && (
+          <nav aria-label="View" className={cn('flex shrink-0 gap-1', !projects && 'border-r pr-2')}>
+            <Button variant={projects ? 'ghost' : 'secondary'} aria-label="Chats" aria-current={!projects || undefined} title="Chats" onClick={() => show('chats')}>
+              <MessageSquare /> <span className="hidden lg:inline">Chats</span>
+            </Button>
+            <Button variant={projects ? 'secondary' : 'ghost'} aria-label="Projects" aria-current={projects || undefined} title={tasks.running ? 'Projects (a task is running)' : 'Projects: let a model work on a folder'} onClick={() => show('projects')}>
+              {tasks.running ? <LoaderCircle className="animate-spin" /> : <FolderCode />}
+              <span className="hidden lg:inline">Projects</span>
+              {tasks.news && !projects && <span role="img" aria-label="A task is done" className="size-2 shrink-0 rounded-full bg-primary" />}
+            </Button>
+          </nav>
+        )}
+        {projects ? <div className="flex-1" /> : (
+          <>
+            <ChatTabs
+              chats={chats}
+              canReopen={canReopen}
+              onAdd={actions.add}
+              onClose={actions.close}
+              onReopen={actions.reopen}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Export chat as Markdown"
+              title="Export chat as Markdown"
+              disabled={chat.messages.length === 0}
+              onClick={() => downloadChat(chat)}
+            >
+              <Download />
+            </Button>
+          </>
+        )}
         {canSetUp && (
           <Button
             variant="ghost"
@@ -90,7 +123,7 @@ export default function App() {
           </Button>
         )}
         {canSetUp && (
-          <Button variant="ghost" size="icon" aria-label="Setup" title="Setup" onClick={() => setSetupOpened(true)}>
+          <Button variant="ghost" size="icon" aria-label="Setup" title="Setup" onClick={() => openSetup()}>
             <Settings />
           </Button>
         )}
@@ -104,11 +137,20 @@ export default function App() {
         <div role="alert" className="flex items-center justify-center gap-3 border-b px-4 py-2 text-sm text-destructive">
           {error}
           <Button variant="outline" size="sm" onClick={refreshModels}>Try again</Button>
-          {canSetUp && <Button variant="outline" size="sm" onClick={() => setSetupOpened(true)}>Open setup</Button>}
+          {canSetUp && <Button variant="outline" size="sm" onClick={() => openSetup()}>Open setup</Button>}
         </div>
       )}
 
-      <TabsContent key={chat.id} value={chat.id} tabIndex={-1} className="min-h-0">
+      {projects ? (
+        <ProjectsView
+          tasks={tasks}
+          models={models}
+          loadingModels={loading}
+          onRefreshModels={refreshModels}
+          onGetModel={() => setModelsOpened(true)}
+          onSetup={() => openSetup(2)}
+        />
+      ) : <TabsContent key={chat.id} value={chat.id} tabIndex={-1} className="min-h-0">
         <ChatView
           chat={chat}
           models={models}
@@ -122,9 +164,9 @@ export default function App() {
           onRetry={() => actions.retry(chat)}
           onStop={() => actions.stop(chat.id)}
         />
-      </TabsContent>
+      </TabsContent>}
       {modelsOpened && <ModelsDialog models={models} downloads={downloads} onClose={() => setModelsOpened(false)} />}
-      {setupOpened && <SetupDialog models={models} downloads={downloads} onClose={closeSetup} onConnected={refreshModels} />}
+      {setupOpened && <SetupDialog startAt={setupStep} models={models} downloads={downloads} onClose={closeSetup} onConnected={refreshModels} />}
     </Tabs>
   )
 }

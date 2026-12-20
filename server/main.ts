@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { handleApi, hasLocalName } from './http.ts'
+import { stopAll } from './runs.ts'
 
 const PORT = Number(process.env.PORT) || 4620
 const DIST = path.join(import.meta.dirname, '..', 'dist')
@@ -35,5 +36,7 @@ server.on('error', (e: NodeJS.ErrnoException) => {
   console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. Is the app already running? To use another port, set PORT.` : e.message)
   process.exitCode = 1
 })
+// A running task first removes its container. Pressing Ctrl+C again doesn't wait.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void stopAll().finally(() => process.exit()))
 // Only reachable from this computer.
 server.listen(PORT, '127.0.0.1', () => console.log(`\n  Ollama Chat Client is running: http://localhost:${PORT}\n  Press Ctrl+C to stop it.\n`))

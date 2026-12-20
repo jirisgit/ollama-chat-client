@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { runProcess, type ProcessOptions } from './process.ts'
+import { isRunning, runProcess, type ProcessOptions } from './process.ts'
 import { clean } from './text.ts'
 import { MOUNT } from './workspace.ts'
 
@@ -25,18 +25,11 @@ async function must(args: string[], options?: ProcessOptions) {
 }
 
 export async function checkDocker() {
-  const { code, stdout } = await docker(['info', '--format', '{{.OSType}}'], { timeoutMs: 30_000 })
+  // Much faster than "docker info", which can take very long on a busy computer.
+  const { code, stdout, timedOut } = await docker(['version', '--format', '{{.Server.Os}}'], { timeoutMs: 30_000 })
+  if (timedOut) throw new ContainerError('Docker did not answer within 30 seconds. It may still be starting, or the computer is very busy. Try again.')
   if (code !== 0) throw new ContainerError('Docker is not running. Start Docker Desktop and try again.')
   if (stdout.toString().trim() !== 'linux') throw new ContainerError('Docker must be set to Linux containers')
-}
-
-const isRunning = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
 }
 
 /** Removes containers whose program was ended before it could clean up. */

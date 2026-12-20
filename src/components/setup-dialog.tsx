@@ -197,13 +197,15 @@ function DockerStep({ platform }: { platform: SetupStatus['platform'] }) {
 }
 
 /** Leads through connecting to Ollama, getting a model and, optionally, Docker. */
-export function SetupDialog({ models, downloads, onClose, onConnected }: {
+export function SetupDialog({ startAt = 0, models, downloads, onClose, onConnected }: {
+  /** Opens at this step. */
+  startAt?: number
   models: Model[]
   downloads: Downloads
   onClose: () => void
   onConnected: () => void
 }) {
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(startAt)
   const [setup, setSetup] = useState<SetupStatus>()
   const [status, setStatus] = useState<OllamaStatus>()
   const [error, setError] = useState('')

@@ -20,3 +20,9 @@ export async function copyText(text: string) {
   area.remove()
   if (!ok) throw new Error("Copy failed")
 }
+
+export function formatMs(ms: number) {
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`
+  const seconds = Math.round(ms / 1000)
+  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`
+}

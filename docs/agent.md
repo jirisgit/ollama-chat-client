@@ -1,26 +1,49 @@
 # Letting a model work on a project
 
 A model can also carry out a task in a project folder. It works on a copy inside a sealed Docker container, and you
-decide whether its changes reach your files. This runs from the command line and needs Node 24, git and
-[Docker](docker.md) with Linux containers.
+decide whether its changes reach your files. You need git, [Docker](docker.md) with Linux containers, and a model that can
+use tools.
+
+## In the app
+
+Open **Projects** at the top and fill in the form:
+
+- **Project folder:** the form shows how many files the model would get, and which ones are left out.
+- **Task:** one small, clear step. Name the files if you know them.
+- **Check:** a command that only succeeds if the task is done, such as `npm test`. Optional, but without it nobody knows
+  whether the result works.
+- **Preparation:** installs what the check needs, such as `npm ci`.
+- **Limits and options:** which files may change, which files are copied, the Docker image and the time limit.
+
+You can close the page while the model works, but not the app. One task runs at a time. When it is done, read the changes
+and press **Apply to my folder**. If you edited the same lines in the meantime, nothing is written. **Take out again**
+reverses it. **Run again** opens the form with the same values.
+
+## On the command line
 
 ```
 npm run agent -- run ../my-project --model gpt-oss:20b --setup "npm ci" --check "npm test" --allow src --task "Fix the rounding in src/price.ts"
 npm run agent -- show <id>
 npm run agent -- apply <id>
+npm run agent -- undo <id>
 ```
+
+The app also lists these tasks. `npm run agent -- --help` shows all options.
+
+## How it is isolated
 
 | | What is controlled |
 |---|---|
-| **In** | A copy of the folder without ignored files, dependencies, links and files that usually hold secrets (`.env`, keys). `--include` narrows it further, and `npm run agent -- inputs <folder>` lists it without starting anything. Model settings and the random seed are fixed |
-| **Inside** | Commands run only in the container. It sees the copy and no other files, has no network after `--setup`, is limited to 4 GB of memory and 4 CPUs, and is frozen except while a command runs |
-| **Out** | One patch. Changes outside `--allow`, links and secret files are thrown away before the check runs, so the check tests exactly what you get |
+| **In** | A copy of the folder without ignored files, dependencies, links and files that usually hold secrets (`.env`, keys). "Gets only" (`--include`) narrows it further, and `npm run agent -- inputs <folder>` lists it without starting anything. Model settings and the random seed are fixed |
+| **Inside** | Commands run only in the container. It sees the copy and no other files, has no network after the preparation (`--setup`), is limited to 4 GB of memory and 4 CPUs, and is frozen except while a command runs |
+| **Out** | One patch. Changes outside "May only change" (`--allow`), links and secret files are thrown away before the check runs, so the check tests exactly what you get |
 
-The program runs `--check` itself and gives the model up to two more tries if it fails. Without a check, the result is
+The program runs the check itself and gives the model up to two more tries if it fails. Without a check, the result is
 marked as not verified. Changed tests are pointed out, because a model can make a check pass by weakening the test.
 
 Each task leaves a record in `~/.ollama-agent/tasks/<id>`: `inputs.json` (files, settings and first messages),
-`transcript.json`, `result.json` and `changes.patch`.
+`transcript.json`, `steps.json`, `result.json` and `changes.patch`. The record includes a copy of the project's files. Deleting
+a task in the app deletes its record.
 
 ## Which models can do it?
 
@@ -35,7 +58,7 @@ over). Each task has a limit of 15 steps and 8 minutes. One try per task is a ro
 
 ## Things to know
 
-- `--setup` runs code from your project and its packages with network access. That includes the internet, your computer
+- The preparation runs code from your project and its packages with network access. That includes the internet, your computer
   and your local network, so only use it with projects you would also install normally. It ends before the model starts.
 - The model gets 16,384 tokens of context, or less if it supports less. Keep tasks small and name the files if you can.
 - The model itself runs on your Ollama server, which receives the files the model reads.
@@ -43,5 +66,3 @@ over). Each task has a limit of 15 steps and 8 minutes. One try per task is a ro
 - Secret files are recognised by name. A password inside an ordinary source file is copied like any other text.
 - Read the patch before you apply it. Once applied, the code runs with your rights, not in the container.
 - Only models with tool support work. Run several tasks with a model before you rely on it.
-
-`npm run agent -- --help` lists all options.

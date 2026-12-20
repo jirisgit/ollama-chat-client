@@ -71,7 +71,7 @@ export async function findServers(): Promise<FoundServer[]> {
 
 export async function dockerStatus(): Promise<DockerStatus> {
   try {
-    const { code, stdout, timedOut } = await runProcess('docker', ['info', '--format', '{{.OSType}} {{.ServerVersion}}'], { timeoutMs: 15_000 })
+    const { code, stdout, timedOut } = await runProcess('docker', ['version', '--format', '{{.Server.Os}} {{.Server.Version}}'], { timeoutMs: 15_000 })
     const [os, version] = stdout.toString().trim().split(' ')
     if (code !== 0 || timedOut || !version) return { state: 'stopped' }
     return os === 'linux' ? { state: 'ready', version } : { state: 'windows-containers' }

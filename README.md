@@ -1,8 +1,8 @@
 # Ollama Chat Client
 
 A small web app for chatting with models on your own [Ollama](https://ollama.com) server, on this computer or another
-one. Each tab is its own chat with its own model, and every answer shows how long it took. From the command line, a model
-can also work on a project folder: on a copy, inside a sealed container.
+one. Each tab is its own chat with its own model, and every answer shows how long it took. A model can also work on a
+project folder: on a copy, inside a sealed container, and you decide which changes you take over.
 
 ![A chat with a code answer and its timings](docs/chat.png)
 
@@ -70,12 +70,14 @@ Attachments are sent again with every later message in the chat, as Ollama keeps
 
 ## Let a model work on a project
 
-```
-npm run agent -- run ../my-project --model gpt-oss:20b --check "npm test" --allow src --task "Fix the rounding in src/price.ts"
-```
+Open **Projects** at the top, choose a folder and describe one small task. The model gets a copy of the folder inside a
+Docker container without network access. You can watch each step, read the changes, and then apply them or not. Nothing
+changes in your folder before that, and you can take applied changes out again.
 
-The model gets a copy of the folder inside a Docker container without network access. You get a patch, and nothing changes
-in your folder until you apply it. See [docs/agent.md](docs/agent.md).
+![A finished task with its result and the changed lines](docs/project.png)
+
+It needs git, [Docker](docs/docker.md) and a model that can use tools. The same works from the command line. See
+[docs/agent.md](docs/agent.md).
 
 ## Compare models
 
@@ -95,6 +97,8 @@ Don't use the Ollama server during a run, as that distorts the timings. Both fil
 - Searching for models sends your search words to ollama.com. Nothing is sent there until you search.
 - The app only accepts connections from the computer it runs on, and refuses requests from other web sites.
 - Models can only be downloaded from the computer the app runs on. The app can't delete models.
+- The Projects view also only works on the computer the app runs on. It reads the folder you choose, and only writes to it
+  when you press the button that applies or takes out changes.
 - Ollama itself has no password. Anyone who can reach its port can use it. Don't make the port reachable from the internet.
 
 ## Development
@@ -117,7 +121,9 @@ npm test        # container tests are skipped if Docker isn't running
   development server (`vite.config.ts`) uses the same code
 - `server/library.ts`, `server/downloads.ts`: model search on ollama.com, and downloads
 - `server/config.ts`, `server/setup.ts`: the saved address, and the checks behind the setup
-- `server/task.ts`: runs one task from copy to patch; `server/cli.ts` is its command line
+- `server/task.ts`: runs one task from copy to patch; `server/cli.ts` is its command line, and `server/runs.ts` runs it for
+  the Projects view
+- `shared/diff.ts`: reads a patch, so the page can show it
 - `server/snapshot.ts`: what goes in and what comes out
 - `server/container.ts`: the sealed container
 - `server/workspace.ts`, `server/tools.ts`: path checks and the tools the model can call

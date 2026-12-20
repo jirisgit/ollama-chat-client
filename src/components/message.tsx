@@ -7,14 +7,9 @@ import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { Message } from '@/lib/chats'
+import { formatMs } from '@/lib/utils'
 
-function formatMs(ms: number) {
-  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`
-  const seconds = Math.round(ms / 1000)
-  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`
-}
-
-function LiveTimer({ startedAt }: { startedAt: number }) {
+export function LiveTimer({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 100)
@@ -89,7 +84,7 @@ function CodeBlock({ node: _node, ...props }: ComponentProps<'pre'> & ExtraProps
   )
 }
 
-const AssistantText = memo(function AssistantText({ content }: { content: string }) {
+export const AssistantText = memo(function AssistantText({ content }: { content: string }) {
   return (
     <div className="prose prose-sm prose-neutral max-w-none break-words dark:prose-invert prose-pre:border prose-pre:bg-muted prose-pre:text-foreground prose-code:before:content-none prose-code:after:content-none">
       <Markdown

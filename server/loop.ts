@@ -15,6 +15,8 @@ export type LoopOptions = {
   signal?: AbortSignal
   onText?: ChatRequest['onText']
   onTurn?: (turn: Turn) => void
+  /** Before a tool runs, which can take minutes. */
+  onCall?: (name: string, args: Record<string, unknown>) => void
   onTool?: (name: string, args: Record<string, unknown>, result: ToolResult, ms: number) => void
 }
 
@@ -108,6 +110,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
     for (const call of turn.calls) {
       o.signal?.throwIfAborted()
       const started = performance.now()
+      o.onCall?.(call.name, call.args)
       const key = JSON.stringify([call.name, call.args])
       const count = (seen.get(key) ?? 0) + 1
       seen.set(key, count)

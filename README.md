@@ -98,7 +98,7 @@ Don't use the Ollama server during a run, as that distorts the timings. Both fil
 - The app only accepts connections from the computer it runs on, and refuses requests from other web sites.
 - Models can only be downloaded from the computer the app runs on. The app can't delete models.
 - The Projects view also only works on the computer the app runs on. It reads the folder you choose, and only writes to it
-  when you press the button that applies or takes out changes.
+  when you press the button that applies or takes out changes. **New folder** makes one empty folder where you are.
 - Ollama itself has no password. Anyone who can reach its port can use it. Don't make the port reachable from the internet.
 
 ## Development

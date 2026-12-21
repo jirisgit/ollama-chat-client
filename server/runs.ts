@@ -153,6 +153,24 @@ export async function listFolders(raw: string): Promise<FolderList> {
   }
 }
 
+/** Characters and names Windows doesn't allow, which also keeps the name from reaching into another folder. */
+const BAD_NAME = /[<>:"/\\|?*\x00-\x1f]|[. ]$|^\.{1,2}$|^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i
+
+/** Makes one new, empty folder for a new project, inside a folder that exists. Returns its path. */
+export async function makeFolder(rawParent: string, rawName: string) {
+  const parent = folderPath(rawParent)
+  const name = rawName.trim()
+  if (!name) throw new Error('Enter a name for the folder')
+  if (name.length > 120 || BAD_NAME.test(name))
+    throw new Error('A folder name can\'t contain < > : " / \\ | ? *, end in a dot or space, or be a name Windows reserves such as CON')
+  if (!(await fs.stat(parent).catch(() => undefined))?.isDirectory()) throw new Error(`${parent} is not a folder`)
+  const folder = path.join(parent, name)
+  await fs.mkdir(folder).catch((e: NodeJS.ErrnoException) => {
+    throw new Error(e.code === 'EEXIST' ? `${name} already exists here` : `${folder} can't be made: ${e.code ?? e.message}`)
+  })
+  return folder
+}
+
 /** Takes over only what is known, with the expected types. */
 export function taskInput(body: Record<string, unknown>): TaskInput {
   const text = (name: string) => {

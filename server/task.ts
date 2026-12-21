@@ -103,7 +103,7 @@ export async function runTask(
     events.onStart?.(id, record)
     stage('Copying the files')
     const files = await snapshot.create(folder, include)
-    stage(`Copied ${files.files.length} files, left out ${files.leftOut.length}`)
+    stage(files.files.length ? `Copied ${files.files.length} files, left out ${files.leftOut.length}` : 'The folder is empty, so this starts a new project')
     const image = input.image ?? IMAGES.find(([name]) => files.files.some((f) => f.path === name))?.[1] ?? 'debian:stable-slim'
     stage(`Starting the container (${image})`)
     box = await startBox(id, snapshot.work, image, !!setup, stop)
@@ -132,7 +132,14 @@ export async function runTask(
     const options = { num_ctx: Math.min(16_384, model.context), num_predict: 4096, temperature: 0.2, seed: 42 }
     messages.push(
       { role: 'system', content: systemPrompt(allow, await projectNotes(snapshot.work)) },
-      { role: 'user', content: task + (check ? `\n\nThe task is done when this command succeeds: ${check}` : '') },
+      {
+        role: 'user',
+        content: [
+          task,
+          !files.files.length && `The folder is empty: this is a new project. Create its files with write_file. The container has ${image}, without network access, so nothing can be installed.`,
+          check && `The task is done when this command succeeds: ${check}`,
+        ].filter(Boolean).join('\n\n'),
+      },
     )
     // Written before the model starts, so the record can't depend on what it does. Copied, as the messages change later.
     await save(dir, 'inputs.json', { ...input, image, model, options, messages, ...files })

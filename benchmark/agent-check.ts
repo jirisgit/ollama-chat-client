@@ -7,7 +7,9 @@
 import fs from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import type { TaskResult } from '../shared/task-types.ts'
 import { CASES } from './agent-cases.ts'
 
 // Kept apart from your own tasks. Set before config.ts is loaded.
@@ -20,6 +22,10 @@ const { runTask } = await import('../server/task.ts')
 const OUT = path.join(import.meta.dirname, 'agent-results.json')
 const MAX_STEPS = 15
 const MAX_MINUTES = 8
+const TRIES = 3
+const RETRY_MS = 30_000
+/** An unattended run survives a restart of the Ollama server, but doesn't wait forever. */
+const MAX_WAIT_MS = 3 * 3_600_000
 
 type Result = {
   model: string
@@ -43,10 +49,53 @@ let results: Result[] = []
 if (!values.fresh) results = await fs.readFile(OUT, 'utf8').then((t) => JSON.parse(t).results, () => [])
 const save = () => fs.writeFile(OUT, JSON.stringify({ limits: { steps: MAX_STEPS, minutes: MAX_MINUTES }, results }, null, 2) + '\n')
 
+/** Waits until Ollama and Docker answer, as both can be gone for a while during a long run. */
+async function whenReady<T>(ask: () => Promise<T>): Promise<T> {
+  const giveUp = Date.now() + MAX_WAIT_MS
+  for (let told = false; ; told = true) {
+    try {
+      await checkDocker()
+      return await ask()
+    } catch (e) {
+      if (stop.signal.aborted) throw e
+      if (Date.now() > giveUp) {
+        console.log('Gave up waiting. Run this again to continue.')
+        stop.abort(e)
+        throw e
+      }
+      if (!told) console.log(`  waiting: ${(e as Error).message.split('\n')[0]}`)
+      await sleep(RETRY_MS, undefined, { signal: stop.signal })
+    }
+  }
+}
+
+async function runCase(model: string, files: Record<string, string>, task: string, allow: string[] | undefined, check: string) {
+  const folder = await fs.mkdtemp(path.join(tmpdir(), 'model-check-'))
+  try {
+    for (const [file, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(folder, file)), { recursive: true })
+      await fs.writeFile(path.join(folder, file), content)
+    }
+    return await runTask(
+      { folder, task, allow, check, model, image: 'node:24-slim', maxSteps: MAX_STEPS, maxMinutes: MAX_MINUTES }, ollama, {}, stop.signal,
+    )
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true })
+  }
+}
+
 const names = positionals.length ? positionals : await ollama.list()
 for (const name of names) {
   if (stop.signal.aborted) break
-  const model = await ollama.info(name)
+  let model
+  try {
+    // A server that can't be reached is worth waiting for, a model that can't be read is not.
+    await whenReady(() => ollama.list())
+    model = await ollama.info(name)
+  } catch (e) {
+    if (!stop.signal.aborted) console.log(`${name}: ${(e as Error).message}`)
+    continue
+  }
   if (!model.tools) {
     if (positionals.length) console.log(`${name}: can't use tools`)
     continue
@@ -55,19 +104,21 @@ for (const name of names) {
   if (!todo.length) continue
   console.log(`\n${name}`)
   for (const { name: caseName, files, task, allow, check } of todo) {
-    const folder = await fs.mkdtemp(path.join(tmpdir(), 'model-check-'))
-    for (const [file, content] of Object.entries(files)) {
-      await fs.mkdir(path.dirname(path.join(folder, file)), { recursive: true })
-      await fs.writeFile(path.join(folder, file), content)
+    let r: TaskResult | undefined
+    for (let attempt = 1; attempt <= TRIES && (!r || r.broken) && !stop.signal.aborted; attempt++) {
+      try {
+        await whenReady(() => ollama.list())
+        r = await runCase(name, files, task, allow, check)
+      } catch (e) {
+        if (!stop.signal.aborted) console.log(`  ${caseName}: ${(e as Error).message}`)
+        continue
+      }
+      if (stop.signal.aborted) break
+      console.log(`  ${caseName.padEnd(13)} ${(r.broken ? 'ERROR' : r.status === 'passed' ? 'passed' : 'FAILED').padEnd(7)} ${String(r.steps).padStart(2)} steps ${String(r.seconds).padStart(4)} s  ${r.reason?.split('\n')[0].slice(0, 150) ?? ''}  [${r.id}]`)
     }
-    const r = await runTask(
-      { folder, task, allow, check, model: name, image: 'node:24-slim', maxSteps: MAX_STEPS, maxMinutes: MAX_MINUTES }, ollama, {}, stop.signal,
-    )
-    await fs.rm(folder, { recursive: true, force: true })
     if (stop.signal.aborted) break
-    console.log(`  ${caseName.padEnd(13)} ${(r.broken ? 'ERROR' : r.status === 'passed' ? 'passed' : 'FAILED').padEnd(7)} ${String(r.steps).padStart(2)} steps ${String(r.seconds).padStart(4)} s  ${r.reason?.split('\n')[0].slice(0, 150) ?? ''}  [${r.id}]`)
     // Says nothing about the model, so it is tried again next time.
-    if (r.broken) continue
+    if (!r || r.broken) continue
     results = results.filter((x) => !(x.model === name && x.case === caseName))
     results.push({
       model: name, digest: model.digest, case: caseName, passed: r.status === 'passed', ...(r.reason && { reason: r.reason }),

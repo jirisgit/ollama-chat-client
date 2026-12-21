@@ -102,6 +102,36 @@ test('a task can be followed, applied, undone and removed', async () => {
   assert.equal(await text(), 'mine\n')
 })
 
+test('a new project starts in a new, empty folder', async () => {
+  const parent = await fs.mkdtemp(path.join(root, 'parent-'))
+  const made = await api('folder', { parent, name: ' my app ' })
+  assert.equal(made.status, 200)
+  const folder = (made.data as unknown as { path: string }).path
+  assert.equal(folder, path.join(parent, 'my app'))
+  assert.deepEqual(await fs.readdir(folder), [])
+  assert.match((await api('folder', { parent, name: 'my app' })).data.error, /already exists/)
+  for (const name of ['', '..', 'a/b', 'a\\b', 'x:', 'CON', 'nul.txt', 'end.', 'a?'])
+    assert.equal((await api('folder', { parent, name })).status, 400, name)
+  assert.equal((await api('folder', { parent: path.join(parent, 'missing'), name: 'x' })).status, 400)
+  assert.deepEqual(await fs.readdir(parent), ['my app'])
+
+  assert.equal((await api(`preview?folder=${encodeURIComponent(folder)}`)).data.files, 0)
+  script = [call('write_file', { path: 'main.py', content: 'print("hi")\n' }), call('finish_task', { summary: 'made it' })]
+  const { summary, result, steps } = await finished(await start({ folder, task: 'make an app', model: 'fake' }))
+  assert.equal(summary.state, 'unverified')
+  assert.deepEqual(result!.changes, [{ kind: 'added', path: 'main.py' }])
+  assert.ok(steps.some((s) => s.kind === 'stage' && s.text === 'The folder is empty, so this starts a new project'))
+  const id = summary.id
+  assert.equal((await api('apply', { id })).status, 200)
+  assert.equal(await fs.readFile(path.join(folder, 'main.py'), 'utf8'), 'print("hi")\n')
+  assert.equal((await api('undo', { id })).status, 200)
+  assert.deepEqual(await fs.readdir(folder), [])
+
+  // A filter that matches nothing is still a mistake.
+  const filtered = await finished(await start({ folder, task: 'make an app', model: 'fake', include: ['src'] }))
+  assert.match(filtered.result!.summary || JSON.stringify(filtered), /match src/)
+})
+
 test('only one task runs at a time, and it can be stopped', async () => {
   const { folder } = await project()
   script = [undefined]

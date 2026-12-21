@@ -8,7 +8,7 @@ use tools.
 
 Open **Projects** at the top and fill in the form:
 
-- **Project folder:** the form shows how many files the model would get, and which ones are left out.
+- **Project folder:** the form shows how many files the model would get, and which ones are left out. To start a new project, make an empty folder with **New folder** in **Browse**: the model then starts from scratch. Set a Docker image under **Limits and options** if it needs Python or Node, because an empty folder gives no hint.
 - **Task:** one small, clear step. Name the files if you know them.
 - **Check:** a command that only succeeds if the task is done, such as `npm test`. Optional, but without it nobody knows
   whether the result works.

@@ -11,6 +11,7 @@ export const removeTask = (id: string) => ask('/agent/remove', { id })
 export const previewFolder = (folder: string, include: string[]) =>
   ask<FolderPreview>(`/agent/preview?${new URLSearchParams([['folder', folder], ...include.map((i) => ['include', i])])}`)
 export const listFolders = (path: string) => ask<FolderList>(`/agent/folders?${new URLSearchParams({ path })}`)
+export const makeFolder = (parent: string, name: string) => ask<{ path: string }>('/agent/folder', { parent, name })
 
 export const firstLine = (text: string) => text.trim().split('\n')[0]
 export const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder

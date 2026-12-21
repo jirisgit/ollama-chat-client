@@ -3,7 +3,7 @@ import https from 'node:https'
 import { currentOllama, normalizeUrl, saveOllamaUrl } from './config.ts'
 import { dismissDownload, listDownloads, startDownload } from './downloads.ts'
 import { LibraryError, listVariants, searchLibrary } from './library.ts'
-import { listFolders, listTasks, previewFolder, removeTask, startTask, stopTask, taskDetails, taskInput } from './runs.ts'
+import { listFolders, listTasks, makeFolder, previewFolder, removeTask, startTask, stopTask, taskDetails, taskInput } from './runs.ts'
 import { dockerStatus, findServers, testOllama } from './setup.ts'
 import { applyTask, undoTask } from './task.ts'
 import type { SetupStatus } from '../shared/setup-types.ts'
@@ -123,6 +123,10 @@ async function agent(req: IncomingMessage, res: ServerResponse, action: string, 
     if (call === 'GET task') return taskDetails(query.get('id') ?? '', Math.max(0, Number(query.get('after')) || 0))
     if (call === 'GET preview') return previewFolder(query.get('folder') ?? '', query.getAll('include'))
     if (call === 'GET folders') return listFolders(query.get('path') ?? '')
+    if (call === 'POST folder') {
+      const body = await readJson(req)
+      return { path: await makeFolder(String(body.parent ?? ''), String(body.name ?? '')) }
+    }
     if (call === 'POST run') return { id: await startTask(taskInput(await readJson(req, 200_000))) }
     if (call === 'POST stop') return stopTask(await id()), {}
     if (call === 'POST apply') return await applyTask(await id()), {}

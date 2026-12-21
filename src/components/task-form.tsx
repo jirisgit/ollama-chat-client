@@ -166,7 +166,9 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
         {now?.error && <Note>{now.error}</Note>}
         {now?.data && (
           <div className="text-xs text-muted-foreground">
-            The model gets {now.data.files === 1 ? '1 file' : `${now.data.files.toLocaleString('en')} files`} ({size(now.data.bytes)}), without ignored files.
+            {now.data.files === 0
+              ? 'The folder is empty, so the model starts a new project from scratch. Without project files to go by, it gets a plain Linux container: for Python or Node, set the Docker image under Limits and options, such as python:3.13-slim.'
+              : <>The model gets {now.data.files === 1 ? '1 file' : `${now.data.files.toLocaleString('en')} files`} ({size(now.data.bytes)}), without ignored files.</>}
             {now.data.leftOut.length > 0 && (
               <details>
                 <summary className="cursor-pointer">Also left out: {now.data.leftOut.length}{now.data.leftOut.length === 100 && ' or more'}</summary>

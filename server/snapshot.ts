@@ -58,14 +58,19 @@ export class Snapshot {
     return await this.#inputs(folder, include)
   }
 
-  /** Copies the allowed files of `folder` into the working copy. Only reads from `folder`. */
+  /**
+   * Copies the allowed files of `folder` into the working copy. Only reads from `folder`. An empty folder is a new
+   * project, but a filter that matches nothing is a mistake.
+   */
   async create(folder: string, include: string[] = []): Promise<Inputs> {
     const inputs = await this.preview(folder, include)
-    if (!inputs.files.length) throw new Error(`No files to work on in ${folder}`)
-    await this.git(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], folder, {
-      input: inputs.files.map((f) => f.path).join('\0'),
-    })
-    await this.git(['commit', '-q', '-m', 'input'], folder)
+    if (!inputs.files.length && include.length) throw new Error(`No files in ${folder} match ${include.join(', ')}`)
+    if (inputs.files.length) {
+      await this.git(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], folder, {
+        input: inputs.files.map((f) => f.path).join('\0'),
+      })
+    }
+    await this.git(['commit', '-q', '--allow-empty', '-m', 'input'], folder)
     await this.git(['reset', '-q', '--hard'])
     await this.git(['tag', 'input'])
     await this.git(['tag', 'base'])

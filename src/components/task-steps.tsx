@@ -1,5 +1,5 @@
 import { memo, useMemo } from 'react'
-import { ChevronRight, CircleAlert, FilePlus, FileText, FolderOpen, LoaderCircle, Pencil, Search, SquareTerminal, Wrench, type LucideIcon } from 'lucide-react'
+import { ChevronRight, CircleAlert, FilePlus, FileText, FlaskConical, FolderOpen, ListChecks, LoaderCircle, Pencil, Search, SquareTerminal, Wrench, type LucideIcon } from 'lucide-react'
 import { DiffLines } from '@/components/diff-view'
 import { AssistantText } from '@/components/message'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -36,6 +36,10 @@ const TOOLS: Record<string, { icon: LucideIcon; verb: string; what: (args: Call[
   edit_file: { icon: Pencil, verb: 'Edit', what: fileOf },
   write_file: { icon: FilePlus, verb: 'Write', what: fileOf },
   run_command: { icon: SquareTerminal, verb: 'Run', what: (a) => pick(a, 'command', 'cmd') },
+  // Run by this program, not by the model.
+  check_before: { icon: ListChecks, verb: 'Check before the task', what: (a) => a.command },
+  check: { icon: ListChecks, verb: 'Check', what: (a) => a.command },
+  own_test: { icon: FlaskConical, verb: 'The model\'s own test', what: (a) => a.command },
 }
 
 const asLines = (text: string, kind: DiffLine['kind']): DiffLine[] => (text ? text.split('\n').map((line) => ({ kind, text: line })) : [])

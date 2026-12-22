@@ -52,7 +52,7 @@ async function api(route: string, body?: object, headers: Record<string, string>
 }
 
 const call = (name: string, args: object) => ({ role: 'assistant', content: 'I will.', tool_calls: [{ function: { name, arguments: args } }] })
-const good = [call('edit_file', { path: 'a b.txt', old_text: 'bad', new_text: 'good' }), call('finish_task', { summary: 'did it' })]
+const good = [call('edit_file', { path: 'a b.txt', old_text: 'bad', new_text: 'good' }), call('finish_task', { summary: 'did it', test_command: 'true' })]
 
 async function project() {
   const folder = await fs.mkdtemp(path.join(root, 'project-'))
@@ -81,7 +81,9 @@ test('a task can be followed, applied, undone and removed', async () => {
   assert.deepEqual(summary.input.allow, ['a b.txt'])
   assert.match(patch!, /-bad\n\+good/)
   assert.deepEqual(result!.changes, [{ kind: 'changed', path: 'a b.txt' }])
-  assert.deepEqual(steps.filter((s) => s.kind !== 'stage').map((s) => s.kind), ['text', 'call', 'result', 'text', 'call', 'result'])
+  assert.deepEqual(steps.filter((s) => s.kind !== 'stage').map((s) => s.kind), ['text', 'call', 'result', 'text', 'call', 'result', 'call', 'result'])
+  // This program runs the model's test, and shows it as a step of its own.
+  assert.deepEqual(steps.at(-2), { ...steps.at(-2), kind: 'call', name: 'own_test', args: { command: 'true' } })
   assert.deepEqual((await api(`task?id=${id}&after=${steps.length - 1}`)).data.steps, steps.slice(-1))
 
   assert.equal(await text(), 'bad\n')
@@ -116,7 +118,7 @@ test('a new project starts in a new, empty folder', async () => {
   assert.deepEqual(await fs.readdir(parent), ['my app'])
 
   assert.equal((await api(`preview?folder=${encodeURIComponent(folder)}`)).data.files, 0)
-  script = [call('write_file', { path: 'main.py', content: 'print("hi")\n' }), call('finish_task', { summary: 'made it' })]
+  script = [call('write_file', { path: 'main.py', content: 'print("hi")\n' }), call('finish_task', { summary: 'made it', test_command: 'true' })]
   const { summary, result, steps } = await finished(await start({ folder, task: 'make an app', model: 'fake' }))
   assert.equal(summary.state, 'unverified')
   assert.deepEqual(result!.changes, [{ kind: 'added', path: 'main.py' }])

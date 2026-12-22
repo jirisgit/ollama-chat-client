@@ -1,4 +1,4 @@
-import type { ChatRequest, ModelInfo, Turn, WireMessage } from './ollama.ts'
+import { isUnreadableCall, type ChatRequest, type ModelError, type ModelInfo, type Turn, type WireMessage } from './ollama.ts'
 import type { ToolResult } from './tools.ts'
 import { TOOLS } from './tools.ts'
 
@@ -18,9 +18,14 @@ export type LoopOptions = {
   /** Before a tool runs, which can take minutes. */
   onCall?: (name: string, args: Record<string, unknown>) => void
   onTool?: (name: string, args: Record<string, unknown>, result: ToolResult, ms: number) => void
+  /** Something went wrong that the model is asked to correct. */
+  onProblem?: (text: string) => void
 }
 
-export type LoopEnd = { reason: 'finished' | 'blocked' | 'answered' | 'steps' | 'repeating'; summary: string }
+export type LoopEnd = { reason: 'finished' | 'blocked' | 'answered' | 'steps' | 'repeating'; summary: string; testCommand?: string }
+
+/** Unreadable tool calls in a row before the task ends. */
+const MAX_UNREADABLE = 3
 
 /** Ollama silently drops the start of a conversation that doesn't fit, so this stays well below the limit. */
 const FULL = 0.75
@@ -64,6 +69,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
   const toolChars = JSON.stringify(TOOLS).length
   let charsPerToken = 3
   let nudges = 0
+  let unreadable = 0
+  const names = TOOLS.map((t) => t.function.name).join(', ')
 
   while (steps.used < steps.max) {
     o.signal?.throwIfAborted()
@@ -77,13 +84,20 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
         model: o.model, messages, tools: TOOLS, options: o.options, think: o.think, signal: o.signal, onText: o.onText,
       })
     } catch (e) {
-      // Ollama reports a tool call it can't read as an error of its own.
-      if (e instanceof Error && /tool call|parsing/i.test(e.message) && nudges++ < 2) {
-        messages.push({ role: 'user', content: 'Your last tool call could not be read. Send it again as valid JSON.' })
-        continue
-      }
-      throw e
+      // Ollama reports a tool call it can't read as an error of its own, and drops the rest of the answer.
+      if (!isUnreadableCall(e)) throw e
+      const { message, partial } = e as ModelError
+      if (++unreadable >= MAX_UNREADABLE)
+        return { reason: 'repeating', summary: `The model kept writing tool calls that Ollama couldn't read (${message})` }
+      o.onProblem?.(`Ollama couldn't read the tool call (${message}). The model is asked to send it again.`)
+      if (partial.trim()) messages.push({ role: 'assistant', content: partial })
+      messages.push({
+        role: 'user',
+        content: `Your last tool call could not be read: ${message}. Call the tool again. Use one of these exact names: ${names}. Put the arguments in a JSON object.`,
+      })
+      continue
     }
+    unreadable = 0
     if (turn.promptTokens > 500)
       charsPerToken = Math.min(4, Math.max(2, (sizeOf(messages) + toolChars) / turn.promptTokens))
     o.onTurn?.(turn)
@@ -129,7 +143,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
       }
       const hint = count === 2 && !result.finish ? '\n[You already made this exact call. Try something else.]' : ''
       messages.push({ role: 'tool', tool_name: call.name, ...(call.id && { tool_call_id: call.id }), content: result.text + hint })
-      if (result.finish) end = { reason: result.finish.blocked ? 'blocked' : 'finished', summary: result.finish.summary }
+      if (result.finish) end = { reason: result.finish.blocked ? 'blocked' : 'finished', summary: result.finish.summary, testCommand: result.finish.testCommand }
       else if (count >= 3) end ??= { reason: 'repeating', summary: `The model kept repeating the same ${call.name} call` }
     }
     if (end) return end

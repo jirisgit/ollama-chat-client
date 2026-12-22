@@ -31,7 +31,11 @@ export type Turn = {
   promptTokens: number
   outputTokens: number
   outputMs: number
+  /** Time Ollama spent reading the prompt. */
+  promptMs: number
   loadMs: number
+  /** Why Ollama stopped, such as stop, length or load. */
+  doneReason: string
 }
 
 export type ChatRequest = {
@@ -42,10 +46,29 @@ export type ChatRequest = {
   think?: boolean
   signal?: AbortSignal
   onText?: (kind: 'content' | 'thinking', text: string) => void
+  /** A JSON schema the answer must follow. */
+  format?: Record<string, unknown>
+  /** How long Ollama keeps the model loaded afterwards, such as '10m', or 0 to unload it. */
+  keepAlive?: string | number
 }
 
 /** Ollama could not be reached, as opposed to Ollama answering with an error. */
 export class Unreachable extends Error {}
+
+/** Ollama answered with an error while the model was writing, for example about a tool call it couldn't read. */
+export class ModelError extends Error {
+  /** What the model wrote before the error. */
+  readonly partial: string
+  constructor(message: string, partial: string) {
+    super(message)
+    this.partial = partial
+  }
+}
+
+/** Ollama's own reader failed on a tool call the model wrote, such as bad JSON or a mangled tool name. */
+export const isUnreadableCall = (e: unknown) =>
+  e instanceof ModelError &&
+  /tool call|parsing|tool '[^']*' not found|invalid character|unexpected end of JSON|cannot unmarshal|looking for beginning/i.test(e.message)
 
 /** Loading a large model and reading a full prompt can take minutes without a byte arriving. */
 const SILENCE_LIMIT_MS = 20 * 60_000
@@ -58,6 +81,7 @@ type Chunk = {
   message?: { content?: string; thinking?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[] }
   done_reason?: string
   prompt_eval_count?: number
+  prompt_eval_duration?: number
   eval_count?: number
   eval_duration?: number
   load_duration?: number
@@ -202,9 +226,17 @@ export class Ollama {
     }
   }
 
-  async chat({ model, messages, tools, options, think = false, signal, onText }: ChatRequest): Promise<Turn> {
+  /** The models Ollama has loaded now, and how much of each is in graphics memory. */
+  async running() {
+    type Ps = { models?: { name: string; size: number; size_vram: number; context_length?: number }[] }
+    let ps: Ps = {}
+    await this.#request('GET', '/api/ps', undefined, undefined, (line) => (ps = line as Ps))
+    return ps.models ?? []
+  }
+
+  async chat({ model, messages, tools, options, think = false, signal, onText, format, keepAlive }: ChatRequest): Promise<Turn> {
     const turn: Turn = {
-      content: '', thinking: '', calls: [], truncated: false, promptTokens: 0, outputTokens: 0, outputMs: 0, loadMs: 0,
+      content: '', thinking: '', calls: [], truncated: false, promptTokens: 0, outputTokens: 0, outputMs: 0, promptMs: 0, loadMs: 0, doneReason: '',
     }
     // gpt-oss can't turn reasoning off, only down.
     const level = /gpt-oss/.test(model.name) ? (think ? 'medium' : 'low') : think
@@ -212,7 +244,7 @@ export class Ollama {
     await this.#request(
       'POST',
       '/api/chat',
-      { model: model.name, messages, tools, options, ...(model.thinking && { think: level }) },
+      { model: model.name, messages, tools, options, ...(model.thinking && { think: level }), ...(format && { format }), ...(keepAlive !== undefined && { keep_alive: keepAlive }) },
       signal,
       (chunk) => {
         const { content = '', thinking = '', tool_calls = [] } = chunk.message ?? {}
@@ -227,9 +259,14 @@ export class Ollama {
         turn.promptTokens = chunk.prompt_eval_count ?? 0
         turn.outputTokens = chunk.eval_count ?? 0
         turn.outputMs = (chunk.eval_duration ?? 0) / 1e6
+        turn.promptMs = (chunk.prompt_eval_duration ?? 0) / 1e6
+        turn.doneReason = chunk.done_reason ?? ''
         turn.loadMs = (chunk.load_duration ?? 0) / 1e6
       },
-    )
+    ).catch((e: unknown) => {
+      if (e instanceof Unreachable || signal?.aborted || !(e instanceof Error)) throw e
+      throw new ModelError(e.message, turn.content)
+    })
     if (!finished) throw new Unreachable('The connection to Ollama closed before the answer was finished')
     if (!turn.calls.length) {
       const { calls, rest } = callsFromText(turn.content, tools.map((t) => t.function.name))

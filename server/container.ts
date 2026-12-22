@@ -9,7 +9,7 @@ export class ContainerError extends Error {}
 
 export type CommandResult = { code: number; output: string; timedOut: boolean }
 
-async function docker(args: string[], options: ProcessOptions = {}) {
+export async function docker(args: string[], options: ProcessOptions = {}) {
   try {
     return await runProcess('docker', args, options)
   } catch (e) {
@@ -54,6 +54,8 @@ export class Container {
   #paused = false
   /** On Linux, files made in the container would belong to root. Docker Desktop and rootless Docker avoid that themselves. */
   #user?: string
+  /** Commands run with a virtual screen, so programs with a window can be tested. */
+  #screen = false
 
   private constructor(id: string, work: string) {
     this.name = `ollama-agent-${id}`
@@ -61,9 +63,10 @@ export class Container {
     this.#work = work
   }
 
-  static async start(id: string, work: string, image: string, setup: boolean, signal?: AbortSignal) {
+  static async start(id: string, work: string, image: string, setup: boolean, signal?: AbortSignal, screen = false) {
     if (!/^[a-z0-9][\w./:@-]*$/i.test(image)) throw new ContainerError(`${image} is not a Docker image name`)
     const box = new Container(id, work)
+    box.#screen = screen
     if (process.platform === 'linux' && process.getuid?.()) {
       const security = await must(['info', '--format', '{{.OperatingSystem}} {{.SecurityOptions}}'])
       if (!/rootless|Docker Desktop/.test(security)) box.#user = `${process.getuid()}:${process.getgid!()}`
@@ -129,7 +132,8 @@ export class Container {
     const seconds = Math.ceil(timeoutMs / 1000)
     const { code, stdout, stderr, timedOut } = await docker(
       // stderr joins stdout so the output reads in order.
-      ['exec', ...(this.#user && !setup ? ['--user', this.#user, '--env', 'HOME=/tmp'] : []), this.name, 'timeout', '-k', '5', String(seconds), 'sh', '-c', 'exec 2>&1; eval "$1"', 'sh', command],
+      ['exec', ...(this.#user && !setup ? ['--user', this.#user, '--env', 'HOME=/tmp'] : []), this.name, 'timeout', '-k', '5', String(seconds),
+        ...(this.#screen && !setup ? ['xvfb-run', '-a', '-s', '-screen 0 1280x800x24'] : []), 'sh', '-c', 'exec 2>&1; eval "$1"', 'sh', command],
       { signal, timeoutMs: timeoutMs + 20_000, maxBytes: 200_000 },
     )
     if (timedOut) await must(['restart', '-t', '0', this.name])

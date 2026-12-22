@@ -9,12 +9,12 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import type { Model } from '@/lib/ollama'
 import { getDocker } from '@/lib/setup'
-import { folderName, pathList, previewFolder, startTask, toDraft, type Draft } from '@/lib/tasks'
+import { firstLine, folderName, pathList, previewFolder, startTask, toDraft, type Draft } from '@/lib/tasks'
 import type { DockerStatus } from '../../shared/setup-types'
 import type { FolderPreview, TaskSummary } from '../../shared/task-types'
 
 const DRAFT = 'ollama-task-draft'
-const EMPTY: Draft = { folder: '', task: '', model: '', check: '', setup: '', allow: '', include: '', image: '', minutes: '', think: false }
+const EMPTY: Draft = { folder: '', task: '', model: '', check: '', setup: '', allow: '', include: '', image: '', minutes: '', think: false, follows: '', packages: '', screen: false }
 
 const size = (bytes: number) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`)
 
@@ -70,7 +70,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
     if (initial) return initial
     const saved = sessionStorage.getItem(DRAFT)
     if (saved) return { ...EMPTY, ...JSON.parse(saved) }
-    return tasks[0] ? { ...toDraft(tasks[0].input), task: '' } : EMPTY
+    return tasks[0] ? { ...toDraft(tasks[0].input), task: '', follows: '' } : EMPTY
   })
   // Kept while looking at something else.
   useEffect(() => sessionStorage.setItem(DRAFT, JSON.stringify(draft)), [draft])
@@ -101,11 +101,13 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
   /** A folder used before brings back its commands and limits. */
   const pickFolder = (next: string) => {
     const last = tasks.find((t) => t.input.folder === next)
-    set(last ? { ...toDraft(last.input), task: draft.task, model: draft.model || last.input.model } : { folder: next, check: '', setup: '', allow: '', include: '', image: '' })
+    set(last ? { ...toDraft(last.input), task: draft.task, model: draft.model || last.input.model, follows: '' } : { folder: next, check: '', setup: '', allow: '', include: '', image: '', follows: '', packages: '', screen: false })
     setPicking(false)
   }
   const recent = [...new Set(tasks.map((t) => t.input.folder))].filter((f) => f !== folder).slice(0, 4)
 
+  /** Only while the folder is still the one of that task. */
+  const earlier = tasks.find((t) => t.id === draft.follows && t.input.folder === folder)
   const able = models.filter((m) => m.tools)
   const model = able.some((m) => m.name === draft.model) ? draft.model : ''
   const minutes = draft.minutes.trim() ? Number(draft.minutes) : undefined
@@ -118,7 +120,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
     try {
       const { id } = await startTask({
         folder, task: draft.task, model, check: draft.check, setup: draft.setup, allow: pathList(draft.allow), include: pathList(draft.include),
-        image: draft.image, maxMinutes: minutes, think: draft.think,
+        image: draft.image, maxMinutes: minutes, think: draft.think, follows: earlier?.id, packages: pathList(draft.packages), screen: draft.screen,
       })
       sessionStorage.removeItem(DRAFT)
       onStarted(id)
@@ -167,7 +169,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
         {now?.data && (
           <div className="text-xs text-muted-foreground">
             {now.data.files === 0
-              ? 'The folder is empty, so the model starts a new project from scratch. Without project files to go by, it gets a plain Linux container: for Python or Node, set the Docker image under Limits and options, such as python:3.13-slim.'
+              ? 'The folder is empty, so the model starts a new project from scratch. Without project files to go by, it gets a plain Linux container: for Python or Node, set the Docker image under Limits and options, such as python:3.13-slim. Below, add what else the project needs.'
               : <>The model gets {now.data.files === 1 ? '1 file' : `${now.data.files.toLocaleString('en')} files`} ({size(now.data.bytes)}), without ignored files.</>}
             {now.data.leftOut.length > 0 && (
               <details>
@@ -183,6 +185,12 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
 
       <Field id="task-text" label="Task" hint="One small, clear step works best. Name the files if you know them.">
         <Textarea id="task-text" className="max-h-80 min-h-24" value={draft.task} placeholder="Fix the rounding in src/price.js. Half a cent and more must round up." onChange={(e) => set({ task: e.target.value })} />
+        {earlier && (
+          <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate">Continues: {firstLine(earlier.input.task)}</span>
+            <Button type="button" variant="outline" size="xs" onClick={() => set({ follows: '' })}>Start fresh instead</Button>
+          </div>
+        )}
       </Field>
 
       <div className="space-y-1.5">
@@ -195,7 +203,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
         ) : <ModelSelect models={able} loading={loadingModels} value={model} onChange={(m) => set({ model: m })} onOpen={onRefreshModels} />}
       </div>
 
-      <Field id="task-check" label="Check" hint="Optional, but recommended. This command decides whether the task passed, not the model. If it fails, the model gets two more tries.">
+      <Field id="task-check" label="Check" hint="Optional, but recommended. This command decides whether the task passed, not the model. If it fails, the model gets two more tries. Without a check, the model writes its own test, and that is run instead.">
         <div className="flex flex-wrap gap-2">
           <Input id="task-check" className="min-w-48 flex-1 font-mono md:text-xs" value={draft.check} spellCheck={false} autoComplete="off" placeholder="npm test" onChange={(e) => set({ check: e.target.value })} />
           {suggestion('check')}
@@ -208,6 +216,17 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
           {suggestion('setup')}
         </div>
       </Field>
+
+      <Field id="task-packages" label="System packages" hint="Optional. Debian packages the project needs to run, separated by commas. They are built into the Docker image once, with network access, and reused by later tasks.">
+        <Input id="task-packages" className="font-mono md:text-xs" value={draft.packages} spellCheck={false} autoComplete="off" placeholder="ffmpeg" onChange={(e) => set({ packages: e.target.value })} />
+      </Field>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1 accent-primary" checked={draft.screen} onChange={(e) => set({ screen: e.target.checked })} />
+        <span>
+          <span className="font-medium">Virtual screen, for programs with a window</span>
+          <span className="block text-xs text-muted-foreground">They can then run and be tested. In Python, an error in a Tkinter button handler ends the program, so a test notices it.</span>
+        </span>
+      </label>
 
       <Collapsible defaultOpen={!!(draft.allow || draft.include || draft.image || draft.minutes || draft.think)}>
         <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">

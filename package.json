@@ -16,9 +16,11 @@
     "start": "npm run build && node server/main.ts",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test \"{server,benchmark}/*.test.ts\"",
+    "test": "node --test \"{server,benchmark,benchmark/suite}/*.test.ts\"",
     "agent": "node server/cli.ts",
     "agent:check": "node benchmark/agent-check.ts",
+    "bench": "node benchmark/suite/run.ts",
+    "bench:report": "node benchmark/suite/report.ts",
     "preview": "vite preview"
   },
   "dependencies": {

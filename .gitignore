@@ -30,3 +30,6 @@ dist-ssr
 benchmark/results.json
 benchmark/report.html
 benchmark/agent-results.json
+benchmark/suite-results.json
+benchmark/suite-report.html
+benchmark/suite-ratings.json

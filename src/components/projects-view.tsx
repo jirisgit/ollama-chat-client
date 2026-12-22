@@ -28,6 +28,7 @@ export function ProjectsView(props: Props) {
 }
 
 function Projects({ tasks: { refresh }, list, ...rest }: Props & { list: TaskSummary[] }) {
+  const { models, loadingModels, onRefreshModels } = rest
   // Starts with the running task. On a phone only one side fits: undefined shows the list there, and the form elsewhere.
   const [selected, setSelected] = useState(() => list.find((t) => t.state === 'running')?.id)
   const [again, setAgain] = useState<{ draft: Draft; round: number }>()
@@ -51,7 +52,7 @@ function Projects({ tasks: { refresh }, list, ...rest }: Props & { list: TaskSum
             <span className="mt-0.5"><StateMark task={t} iconOnly /></span>
             <span className="min-w-0 flex-1">
               <span className="block truncate">{firstLine(t.input.task)}</span>
-              <span className="block truncate text-xs text-muted-foreground">{folderName(t.input.folder)}{t.applied && ' · applied'}</span>
+              <span className="block truncate text-xs text-muted-foreground">{folderName(t.input.folder)}{t.input.follows && ' · follow-up'}{t.applied && ' · applied'}</span>
             </span>
           </button>
         ))}
@@ -64,6 +65,11 @@ function Projects({ tasks: { refresh }, list, ...rest }: Props & { list: TaskSum
             <TaskView
               key={selected}
               id={selected}
+              list={list}
+              models={models}
+              loadingModels={loadingModels}
+              onRefreshModels={onRefreshModels}
+              onOpen={setSelected}
               onChanged={refresh}
               onRemoved={() => setSelected(undefined)}
               onAgain={(input) => {

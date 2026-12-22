@@ -10,22 +10,47 @@ Open **Projects** at the top and fill in the form:
 
 - **Project folder:** the form shows how many files the model would get, and which ones are left out. To start a new project, make an empty folder with **New folder** in **Browse**: the model then starts from scratch. Set a Docker image under **Limits and options** if it needs Python or Node, because an empty folder gives no hint.
 - **Task:** one small, clear step. Name the files if you know them.
-- **Check:** a command that only succeeds if the task is done, such as `npm test`. Optional, but without it nobody knows
-  whether the result works.
+- **Check:** a command that only succeeds if the task is done, such as `npm test`. Optional. Without a check, the model
+  has to write a test of its own and name its command when it finishes. The app runs that test, and if it fails, the
+  model gets the output and two more tries. A test the model wrote is weaker than yours, so the result says which it was.
 - **Preparation:** installs what the check needs, such as `npm ci`.
-- **Limits and options:** which files may change, which files are copied, the Docker image and the time limit.
+- **System packages** and **Virtual screen:** what the project needs to run, such as `ffmpeg` for a media converter. The
+  app builds a Docker image with them the first time, which takes a few minutes and needs the network, and reuses it
+  afterwards. With the virtual screen, programs with a window can run and be tested. In Python, an error in a Tkinter
+  button handler then ends the program with exit code 70, instead of being printed while the program goes on, so a
+  test that presses the button notices it. Message boxes print their text and answer OK or yes at once, and file
+  dialogs return nothing, because nobody can click there and a test would otherwise wait forever. Packages work with images based on Debian or Ubuntu, such as
+  `python:3.13-slim` or `node:24-slim`.
+- **Limits and options:** which files may change, which files are copied, the Docker image and the time limit. Without
+  an image, the app picks one from the project: from `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod` or
+  `Cargo.toml` in the top folder, or else from the kind of source file there are most of, so `src/main.py` gives
+  `python:3.13-slim`. At the start the model is told which common programs the container has and which it lacks, such
+  as Python or ffmpeg, and if a test needs one that is missing, it says so instead of working around it.
 
 You can close the page while the model works, but not the app. One task runs at a time. When it is done, read the changes
 and press **Apply to my folder**. If you edited the same lines in the meantime, nothing is written. **Take out again**
-reverses it. **Run again** opens the form with the same values.
+reverses it. **Run again** opens the form with the same values. A failed task that changed files has **Apply anyway**,
+to take over its work as it is and try it yourself: nothing confirms that it works.
+
+**Continue this task**, below a result, is for when it is only partly done or not right yet. Write what is missing,
+and a follow-up task starts from where this one ended. The model gets a short summary of the earlier task: what it
+was asked, what came of it, what it said and which files it changed. If you haven't applied the earlier result, the
+follow-up's result contains both, so you apply only that one. If you have, the follow-up starts from your folder. A task
+that ran out of time keeps the work it had done, so it can be continued too.
+
+If a model writes a tool call that Ollama can't read, the model is told so and tries again. After three unreadable calls
+in a row the task fails with that reason. If the text it wants to replace in a file isn't there, it is shown the lines
+that come closest, so it can correct the edit without reading the file again.
 
 ## On the command line
 
 ```
 npm run agent -- run ../my-project --model gpt-oss:20b --setup "npm ci" --check "npm test" --allow src --task "Fix the rounding in src/price.ts"
 npm run agent -- show <id>
-npm run agent -- apply <id>
+npm run agent -- apply <id>              # --anyway also takes over the work of a failed task
 npm run agent -- undo <id>
+npm run agent -- run ../my-project --model gpt-oss:20b --follows <id> --task "wav files are still skipped"
+npm run agent -- run ../converter --model gpt-oss:20b --image python:3.13-slim --package ffmpeg --screen --task-file task.md
 ```
 
 The app also lists these tasks. `npm run agent -- --help` shows all options.
@@ -38,8 +63,9 @@ The app also lists these tasks. `npm run agent -- --help` shows all options.
 | **Inside** | Commands run only in the container. It sees the copy and no other files, has no network after the preparation (`--setup`), is limited to 4 GB of memory and 4 CPUs, and is frozen except while a command runs |
 | **Out** | One patch. Changes outside "May only change" (`--allow`), links and secret files are thrown away before the check runs, so the check tests exactly what you get |
 
-The program runs the check itself and gives the model up to two more tries if it fails. Without a check, the result is
-marked as not verified. Changed tests are pointed out, because a model can make a check pass by weakening the test.
+The program runs the check itself and gives the model up to two more tries if it fails. Without a check, it runs the
+test the model named in the same way. If the model names none, the result is marked as not checked. The image with
+system packages is built by Docker with network access. The container that runs the model's commands is not. Changed tests are pointed out, because a model can make a check pass by weakening the test.
 
 Each task leaves a record in `~/.ollama-agent/tasks/<id>`: `inputs.json` (files, settings and first messages),
 `transcript.json`, `steps.json`, `result.json` and `changes.patch`. The record includes a copy of the project's files. Deleting

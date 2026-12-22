@@ -126,6 +126,21 @@ export class Snapshot {
   }
 
   /**
+   * Adds the changes of an earlier task on top, as one step of their own, so they are part of the result but are not
+   * held against this task's allowed files.
+   */
+  async addEarlier(patch: string) {
+    try {
+      await this.git(['apply', '--check', patch])
+    } catch (e) {
+      throw new Error(`The changes of the earlier task no longer fit your folder. Its files were probably edited since. ${(e as Error).message}`)
+    }
+    await this.git(['apply', patch])
+    await this.git(['add', '-A'])
+    await this.git(['commit', '-q', '--allow-empty', '-m', 'earlier'])
+  }
+
+  /**
    * Records the allowed changes and puts everything else back, so a check that runs afterwards tests exactly what
    * will be handed over. Call only while nothing runs in the container.
    */

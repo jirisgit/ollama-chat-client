@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { checkDocker, Container } from './container.ts'
+import { prepareImage } from './environment.ts'
 
 // Asks a real container what it can reach. Skipped without Docker, which the output says.
 const skip = await checkDocker().then(() => false as const, (e: Error) => e.message)
@@ -66,4 +67,45 @@ test('nothing runs between commands, and slow commands are ended', { skip }, asy
   assert.equal(await read(), first)
   assert.equal((await sh('sleep 30', 2_000)).timedOut, true)
   assert.equal((await sh('echo still works')).output, 'still works\n')
+})
+
+test('with a virtual screen, programs with a window run, and an error in a button handler fails them', { skip, timeout: 900_000 }, async () => {
+  const image = await prepareImage({ image: 'python:3.13-slim', screen: true })
+  assert.match(image, /^ollama-agent-env:/)
+  assert.equal(await prepareImage({ image: 'python:3.13-slim', screen: true }), image)
+  const work = path.join(dir, 'screen')
+  await fs.mkdir(work)
+  const app = (handler: string) => `import tkinter as tk
+from tkinter import ttk
+root = tk.Tk()
+frame = ttk.Frame(root)
+frame.pack()
+ttk.Progressbar(frame).pack()
+def start():
+${handler}
+button = ttk.Button(frame, text='Go', command=start)
+button.pack()
+root.update()
+button.invoke()
+print('done')
+`
+  await fs.writeFile(path.join(work, 'broken.py'), app("    for child in frame.winfo_children(): child.configure(state='disabled')"))
+  await fs.writeFile(path.join(work, 'fine.py'), app("    print('clicked')"))
+  await fs.writeFile(path.join(work, 'dialogs.py'), app("    from tkinter import filedialog, messagebox\n    messagebox.showinfo('Done', 'All converted')\n    print(repr(filedialog.askdirectory(title='Pick')), messagebox.askyesno('Sure?', 'Overwrite?'))"))
+  const screen = await Container.start(`test-screen-${Date.now().toString(36)}`, work, image, false, undefined, true)
+  try {
+    await screen.seal()
+    const fine = await screen.exec('python fine.py', 60_000)
+    assert.deepEqual([fine.code, fine.output], [0, 'clicked\ndone\n'])
+    // Nobody can click, so dialogs answer at once instead of waiting.
+    const dialogs = await screen.exec('python dialogs.py', 60_000)
+    assert.equal(dialogs.code, 0)
+    assert.match(dialogs.output, /\[showinfo\] Done: All converted -> 'ok'[\s\S]*'' True\ndone\n$/)
+    const broken = await screen.exec('python broken.py', 60_000)
+    assert.equal(broken.code, 70)
+    assert.match(broken.output, /unknown option "-state"[\s\S]*ended the program/)
+    assert.doesNotMatch(broken.output, /done/)
+  } finally {
+    await screen.remove()
+  }
 })

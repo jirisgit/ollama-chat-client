@@ -12,9 +12,18 @@ export type TaskInput = {
   /** Prepares the container, with network access and before the model starts. */
   setup?: string
   image?: string
+  /** Debian packages built into the image, such as ffmpeg. */
+  packages?: string[]
+  /** A virtual screen, so programs with a window can run and be tested. */
+  screen?: boolean
   maxSteps?: number
   maxMinutes?: number
   think?: boolean
+  /**
+   * The id of an earlier task this one continues. It starts from that task's result: if it isn't applied, its changes
+   * are put into the copy first, so this task's result contains both.
+   */
+  follows?: string
 }
 
 export type Inputs = { files: { path: string; bytes: number }[]; leftOut: { path: string; reason: string }[] }
@@ -34,12 +43,16 @@ export type TaskResult = Outputs & {
   broken?: boolean
   summary: string
   check?: CheckResult & { command: string; passedBefore: boolean }
+  /** Without a check, the model writes a test and names its command. This program runs it. */
+  selfCheck?: CheckResult & { command: string }
   /** A model can make a check pass by weakening the test. */
   changedTests: string[]
   steps: number
   outputTokens: number
   seconds: number
   applied?: string
+  /** The earlier task whose changes, not yet in your folder, are part of this result. */
+  includes?: string
 }
 
 /** What happens during a task, in order. `at` is in seconds since its start. */

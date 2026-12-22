@@ -18,7 +18,7 @@ export type ToolResult = {
   text: string
   error?: boolean
   changedFile?: string
-  finish?: { summary: string; blocked: boolean }
+  finish?: { summary: string; blocked: boolean; testCommand?: string }
 }
 
 class ArgumentError extends Error {}
@@ -47,6 +47,7 @@ export const TOOLS: ToolDefinition[] = [
     path: text('File to change'),
     old_text: text('Exact text now in the file, without line numbers'),
     new_text: text('Text to put in its place'),
+    line: integer('Line where old_text starts. Only needed if old_text appears more than once'),
   }, ['path', 'old_text', 'new_text']),
   tool('write_file', 'Create a new file, or replace a whole file.', {
     path: text('File to write'),
@@ -58,6 +59,7 @@ export const TOOLS: ToolDefinition[] = [
   tool('finish_task', 'Call this once when the task is done, or when it can\'t be done.', {
     summary: text('What you changed, or why it can\'t be done'),
     blocked: { type: 'boolean', description: 'true if the task can\'t be done' },
+    test_command: text('Command that tests what you did, such as python -m unittest. It must fail if something is broken.'),
   }, ['summary']),
 ]
 
@@ -69,6 +71,7 @@ const ALIASES: Record<string, string[]> = {
   content: ['contents', 'text', 'file_text'],
   pattern: ['query', 'regex'],
   command: ['cmd'],
+  line: ['line_number', 'lineno', 'start_line'],
 }
 
 /** Returns the arguments with the expected names and types, or throws with a message for the model. */
@@ -122,10 +125,13 @@ export class Toolbox {
         case 'list_files': return { text: await this.#listFiles(value('path') || '.') }
         case 'read_file': return { text: await this.#readFile(value('path'), args.start_line as number, args.end_line as number) }
         case 'search': return { text: await this.#search(value('pattern'), value('path') || '.') }
-        case 'edit_file': return await this.#editFile(value('path'), value('old_text'), value('new_text'))
+        case 'edit_file': return await this.#editFile(value('path'), value('old_text'), value('new_text'), args.line as number | undefined)
         case 'write_file': return await this.#writeFile(value('path'), value('content'))
         case 'run_command': return await this.#runCommand(value('command'), signal)
-        default: return { text: 'Noted.', finish: { summary: clean(value('summary')).slice(0, 2000), blocked: args.blocked === true } }
+        default: return {
+          text: 'Noted.',
+          finish: { summary: clean(value('summary')).slice(0, 2000), blocked: args.blocked === true, ...(value('test_command').trim() && { testCommand: value('test_command').trim().slice(0, 1000) }) },
+        }
       }
     } catch (e) {
       if (e instanceof ArgumentError || e instanceof PathError || e instanceof EditError) return { error: true, text: e.message }
@@ -230,10 +236,10 @@ export class Toolbox {
     return { full, name }
   }
 
-  async #editFile(file: string, oldText: string, newText: string): Promise<ToolResult> {
+  async #editFile(file: string, oldText: string, newText: string, line?: number): Promise<ToolResult> {
     const { name } = await this.#checkWrite(file)
     const { full, content } = await this.#load(file)
-    await fs.writeFile(full, replaceOnce(content, oldText, newText))
+    await fs.writeFile(full, replaceOnce(content, oldText, newText, line))
     return { text: `Changed ${name}.`, changedFile: name }
   }
 

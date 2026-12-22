@@ -16,7 +16,8 @@ const HELP = `Runs a model on a copy of a project folder, inside a sealed contai
   npm run agent -- inputs <folder> [--include <path>]   show which files the model would get
   npm run agent -- list                                 earlier tasks
   npm run agent -- show <id>                            result and changes of a task
-  npm run agent -- apply <id>                           copy the changes into the project folder
+  npm run agent -- apply <id> [--anyway]                copy the changes into the project folder, with --anyway
+                                                        also those of a failed task
   npm run agent -- undo <id>                            take applied changes out again
 
 Options for run:
@@ -29,6 +30,9 @@ Options for run:
   --steps <n>          limit for model answers, default 30
   --minutes <n>        time limit, default 45
   --think              let the model reason first, which is slower
+  --package <name>     Debian package to build into the image, such as ffmpeg (repeatable)
+  --screen             a virtual screen, so programs with a window can run and be tested
+  --follows <id>       continue an earlier task: start from its result and tell the model what it did
 `
 
 const out = (text: string) => process.stdout.write(text)
@@ -59,7 +63,8 @@ async function main() {
       model: { type: 'string' }, task: { type: 'string' }, 'task-file': { type: 'string' },
       include: { type: 'string', multiple: true }, allow: { type: 'string', multiple: true },
       check: { type: 'string' }, setup: { type: 'string' }, image: { type: 'string' },
-      steps: { type: 'string' }, minutes: { type: 'string' }, think: { type: 'boolean' }, help: { type: 'boolean' },
+      steps: { type: 'string' }, minutes: { type: 'string' }, think: { type: 'boolean' }, follows: { type: 'string' },
+      package: { type: 'string', multiple: true }, screen: { type: 'boolean' }, anyway: { type: 'boolean' }, help: { type: 'boolean' },
     },
   })
   const [command, target] = positionals
@@ -81,11 +86,13 @@ async function main() {
       out('\nStopping and removing the container...\n')
       stop.abort(new Error('Stopped'))
     })
+    // Checks the id, as it becomes part of a path.
+    if (values.follows) taskDir(values.follows)
     const result = await runTask(
       {
         folder: path.resolve(from, target), task: task.trim(), model: values.model, include: values.include, allow: values.allow,
-        check: values.check, setup: values.setup, image: values.image, think: values.think,
-        maxSteps: number('steps'), maxMinutes: number('minutes'),
+        check: values.check, setup: values.setup, image: values.image, think: values.think, packages: values.package, screen: values.screen,
+        maxSteps: number('steps'), maxMinutes: number('minutes'), follows: values.follows,
       },
       new Ollama(currentOllama().url),
       {
@@ -135,7 +142,7 @@ async function main() {
     printResult(await loadResult(target))
     out(`\n${safe(await fs.readFile(path.join(taskDir(target), 'changes.patch'), 'utf8').catch(() => ''))}`)
   } else if (command === 'apply') {
-    const { folder, changes } = await applyTask(target)
+    const { folder, changes } = await applyTask(target, values.anyway)
     out(`Changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'} in ${folder}\n`)
   } else if (command === 'undo') {
     out(`Took the changes out of ${(await undoTask(target)).folder}\n`)

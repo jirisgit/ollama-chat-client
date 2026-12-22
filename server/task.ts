@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { TaskInput, TaskResult } from '../shared/task-types.ts'
 import { DATA_DIR } from './config.ts'
 import { Container } from './container.ts'
+import { describe, prepareImage } from './environment.ts'
 import { runLoop, type LoopOptions } from './loop.ts'
 import type { ModelInfo, Ollama, WireMessage } from './ollama.ts'
 import { StepRecord } from './record.ts'
@@ -13,7 +14,7 @@ import { Workspace } from './workspace.ts'
 
 /** The container, or a stand-in for tests. */
 export type Box = Pick<Container, 'exec' | 'seal' | 'remove'>
-export type StartBox = (id: string, work: string, image: string, setup: boolean, signal?: AbortSignal) => Promise<Box>
+export type StartBox = (id: string, work: string, image: string, setup: boolean, signal?: AbortSignal, screen?: boolean) => Promise<Box>
 
 export type TaskEvents = Pick<LoopOptions, 'onText' | 'onTurn' | 'onTool'> & {
   onStage?: (text: string) => void
@@ -24,10 +25,28 @@ export type TaskEvents = Pick<LoopOptions, 'onText' | 'onTurn' | 'onTool'> & {
 const CHECK_LIMIT_MS = 10 * 60_000
 const SETUP_LIMIT_MS = 20 * 60_000
 const CHECK_TRIES = 3
-const IMAGES = [
+const MARKERS = [
   ['package.json', 'node:24-slim'], ['pyproject.toml', 'python:3.13-slim'], ['requirements.txt', 'python:3.13-slim'],
   ['go.mod', 'golang:1'], ['Cargo.toml', 'rust:1-slim'],
 ]
+const BY_TYPE: [RegExp, string][] = [
+  [/\.pyw?$/i, 'python:3.13-slim'], [/\.[cm]?[jt]sx?$/i, 'node:24-slim'], [/\.go$/i, 'golang:1'], [/\.rs$/i, 'rust:1-slim'],
+]
+
+/** From a file in the top folder that names the language, or else from the kind of source file there are most of. */
+export function guessImage(paths: string[]) {
+  const marker = MARKERS.find(([name]) => paths.includes(name))
+  if (marker) return marker[1]
+  const counts = new Map<string, number>()
+  for (const file of paths) {
+    const image = BY_TYPE.find(([type]) => type.test(file))?.[1]
+    if (image) counts.set(image, (counts.get(image) ?? 0) + 1)
+  }
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'debian:stable-slim'
+}
+
+/** Looked for in the container, so the model knows at once what it can't run. */
+const PROGRAMS = ['python3', 'pip', 'node', 'npm', 'go', 'cargo', 'gcc', 'make', 'git', 'ffmpeg']
 
 export const taskDir = (id: string) => {
   if (!/^[a-z0-9-]{6,40}$/.test(id)) throw new Error(`${id} is not a task id`)
@@ -62,6 +81,35 @@ function systemPrompt(allow: string[], notes: string) {
   ].filter(Boolean).join('\n\n')
 }
 
+/** Without a check, the model's own test is the only thing that runs what it built. */
+const testNote = (screen: boolean) =>
+  `There is no check for this task, so test your work yourself. Write a short test that runs what you built${screen ? ' (for a program with a window: create the window, then use its buttons, for example with widget.invoke())' : ''}, run it, and fix what fails. Test the real work on real input: don't replace the programs or functions that do the work with mocks. Create small sample files if you need them. When you call finish_task, give the test's command as test_command. It is run again to confirm your work. If the container lacks a program that the test needs, don't look for a way around it: call finish_task without test_command, and say in summary what is missing.`
+
+const OUTCOMES = { passed: 'passed its check', unverified: 'done, but there was no check', failed: 'failed' }
+
+/** The tasks a follow-up continues, oldest first, and what came of them. A fresh start keeps the context small. */
+async function history(id: string) {
+  const chain: { input: TaskInput; result: TaskResult }[] = []
+  for (let next: string | undefined = id; next && chain.length < 5;) {
+    const result = await loadResult(next)
+    const input = JSON.parse(await fs.readFile(path.join(taskDir(next), 'input.json'), 'utf8')) as TaskInput
+    chain.unshift({ input, result })
+    next = input.follows
+  }
+  const last = chain.at(-1)!.result
+  return [
+    'This continues earlier work in this folder. Earlier tasks, oldest first:',
+    ...chain.map(({ input, result }, i) => [
+      `${i + 1}. Task: ${shorten(input.task.trim(), 1500)}`,
+      `Outcome: ${result.status === 'unverified' && result.selfCheck ? `done, and its own test (${result.selfCheck.command}) passes` : OUTCOMES[result.status]}${result.status === 'failed' && result.reason ? ` (${result.reason})` : ''}.`,
+      result.summary && `The model said: ${shorten(result.summary.trim(), 800)}`,
+      result.changes.length && `Changed: ${result.changes.map((c) => c.path).join(', ')}`,
+    ].filter(Boolean).join('\n')),
+    'These changes are already in the files. Read them before you change anything.',
+    ...[last.check, last.selfCheck].map((c) => last.status === 'failed' && c && c.code !== 0 && `Last output of ${c.command}:\n${shorten(c.output, 1500)}`),
+  ].filter(Boolean).join('\n\n')
+}
+
 async function projectNotes(work: string) {
   for (const name of ['AGENTS.md', 'CLAUDE.md']) {
     const text = await fs.readFile(path.join(work, name), 'utf8').catch(() => '')
@@ -80,6 +128,9 @@ export async function runTask(
     record.stage(text)
     events.onStage?.(text)
   }
+  const earlier = input.follows ? await loadResult(input.follows).catch(() => {
+    throw new Error('There is no result of the earlier task to build on. It may have been deleted, or it was interrupted.')
+  }) : undefined
   const model: ModelInfo = await ollama.info(input.model)
   if (!model.tools) throw new Error(`${input.model} can't use tools, so it can't work on files. Pick another model.`)
 
@@ -104,9 +155,13 @@ export async function runTask(
     stage('Copying the files')
     const files = await snapshot.create(folder, include)
     stage(files.files.length ? `Copied ${files.files.length} files, left out ${files.leftOut.length}` : 'The folder is empty, so this starts a new project')
-    const image = input.image ?? IMAGES.find(([name]) => files.files.some((f) => f.path === name))?.[1] ?? 'debian:stable-slim'
-    stage(`Starting the container (${image})`)
-    box = await startBox(id, snapshot.work, image, !!setup, stop)
+    const needs = {
+      image: input.image ?? guessImage(files.files.map((f) => f.path)),
+      packages: input.packages, screen: input.screen,
+    }
+    const image = await prepareImage(needs, stop, () => stage(`Preparing the environment: ${describe(needs)}. Only the first time, and it can take a few minutes.`))
+    stage(`Starting the container (${describe(needs)})`)
+    box = await startBox(id, snapshot.work, image, !!setup, stop, !!input.screen)
     if (setup) {
       stage(`Setup: ${setup}`)
       const done = await box.exec(setup, SETUP_LIMIT_MS, { signal: stop, setup: true })
@@ -115,14 +170,30 @@ export async function runTask(
     await box.seal()
     if (setup) await snapshot.markBase()
     stage('The container is sealed: no network, no access to other files')
+    const probe = await box.exec(`for p in ${PROGRAMS.join(' ')}; do command -v $p >/dev/null 2>&1 && echo $p; done; true`, 30_000, { signal: stop })
+    const present = probe.code === 0 ? PROGRAMS.filter((p) => probe.output.split(/\s+/).includes(p)) : undefined
+    const programs = present && `Of the common programs, it has ${present.join(', ') || 'none'}. It doesn't have ${PROGRAMS.filter((p) => !present.includes(p)).join(', ') || 'any others'}.`
+    if (programs) stage(`In the container: ${present!.join(', ') || 'none of the common programs'}`)
+    const earlierPatch = earlier && path.join(taskDir(earlier.id), 'changes.patch')
+    if (earlier && !earlier.applied && earlier.changes.length && (await fs.stat(earlierPatch!).catch(() => undefined))?.size) {
+      await snapshot.addEarlier(earlierPatch!)
+      result.includes = earlier.id
+      stage('Added the changes of the earlier task, which are not in your folder yet')
+    }
 
-    const runCheck = async () => {
-      const { code, output } = await box!.exec(check!, CHECK_LIMIT_MS, { signal: stop })
-      return { code, output: shorten(output.trim(), 4000) }
+    /** Shown among the steps like a command, under its own name, as this program runs it and not the model. */
+    const runCheck = async (command: string, kind: 'check_before' | 'check' | 'own_test') => {
+      const started = performance.now()
+      record.call(kind, { command })
+      const { code, output } = await box!.exec(command, CHECK_LIMIT_MS, { signal: stop })
+      const shown = shorten(output.trim(), 4000)
+      record.result(`${shown}${shown ? '\n' : ''}Exit code ${code}.`, code !== 0, performance.now() - started)
+      // The command line shows stages only. The page has the step above.
+      events.onStage?.(`${{ check_before: 'Check before the task', check: 'Check', own_test: 'The model\'s own test' }[kind]}: ${command} (exit code ${code})`)
+      return { code, output: shown }
     }
     if (check) {
-      stage(`Check before the task: ${check}`)
-      const before = await runCheck()
+      const before = await runCheck(check, 'check_before')
       if (before.code === 126 || before.code === 127) throw new Error(`The check can't run: ${before.output}`)
       result.check = { ...before, command: check, passedBefore: before.code === 0 }
       stage(before.code === 0 ? 'It already passes, so it can only show that nothing broke' : `It fails now (exit code ${before.code}), as expected for a fix or a new feature`)
@@ -135,9 +206,12 @@ export async function runTask(
       {
         role: 'user',
         content: [
+          earlier && `${await history(earlier.id)}\n\nWhat to do now:`,
           task,
-          !files.files.length && `The folder is empty: this is a new project. Create its files with write_file. The container has ${image}, without network access, so nothing can be installed.`,
-          check && `The task is done when this command succeeds: ${check}`,
+          !files.files.length && 'The folder is empty: this is a new project. Create its files with write_file.',
+          `The container has ${describe(needs)}, without network access, so nothing can be installed.${input.screen ? ' Commands run with a virtual screen, so programs with a window can run. An error in a Tkinter event handler ends the program with exit code 70. Message boxes print their text and answer OK or yes at once, and file dialogs return nothing, so set paths in the program directly.' : ''}`,
+          programs,
+          check ? `The task is done when this command succeeds: ${check}` : testNote(!!input.screen),
         ].filter(Boolean).join('\n\n'),
       },
     )
@@ -153,6 +227,7 @@ export async function runTask(
     )
     stage(`${model.name} is working`)
     try {
+      let askedForTest = false
       for (let attempt = 1; ; attempt++) {
         const end = await runLoop({
           chat: (request) => ollama.chat(request),
@@ -163,6 +238,7 @@ export async function runTask(
             events.onText?.(kind, text)
           },
           onCall: (name, args) => record.call(name, args),
+          onProblem: stage,
           onTool: (name, args, done, ms) => {
             record.result(done.text, !!done.error, ms)
             events.onTool?.(name, args, done, ms)
@@ -174,33 +250,56 @@ export async function runTask(
         })
         result.summary = end.summary
         Object.assign(result, await snapshot.collect(allow))
+        result.status = 'failed'
         result.reason = undefined
+        const done = end.reason === 'finished' || end.reason === 'answered'
+        // A test named in an earlier try still counts.
+        const own = check ? undefined : end.testCommand ?? result.selfCheck?.command
+        let next: { stage: string; message: string } | undefined
         if (end.reason === 'blocked') result.reason = 'The model says the task can\'t be done'
         else if (check) {
-          stage(`Check: ${check}`)
-          const after = await runCheck()
+          const after = await runCheck(check, 'check')
           result.check = { ...result.check!, ...after }
           if (after.code === 0) result.status = 'passed'
-          else result.reason = `The check fails with exit code ${after.code}`
+          else {
+            result.reason = `The check fails with exit code ${after.code}`
+            next = { stage: 'The check fails, so the model gets its output and tries again', message: `The task is not done. "${check}" fails with exit code ${after.code}:\n${after.output}` }
+          }
           // Files written by the check are not the model's work.
           await snapshot.restore()
-        } else if (end.reason === 'finished' || end.reason === 'answered') result.status = 'unverified'
-        else result.reason = end.summary
+        } else if (done && own) {
+          const after = await runCheck(own, 'own_test')
+          result.selfCheck = { command: own, ...after }
+          if (after.code === 0) result.status = 'unverified'
+          else {
+            result.reason = `Its own test fails with exit code ${after.code}`
+            next = { stage: 'Its own test fails, so the model gets the output and tries again', message: `Your test "${own}" fails with exit code ${after.code}:\n${after.output}` }
+          }
+          await snapshot.restore()
+        } else if (done) {
+          result.status = 'unverified'
+          if (!askedForTest) {
+            askedForTest = true
+            next = { stage: 'The model gave no test, so it is asked for one', message: 'You did not give test_command. Write a test that runs what you built, run it, and fix what fails. If the container lacks a program that the test needs, say in summary what is missing.' }
+          }
+        } else result.reason = end.summary
 
-        const retry = result.status === 'failed' && check && attempt < CHECK_TRIES && (end.reason === 'finished' || end.reason === 'answered')
-        if (!retry) break
-        stage('The check fails, so the model gets its output and tries again')
+        if (!next || !done || attempt >= CHECK_TRIES) break
+        stage(next.stage)
         const lost = result.discarded.map((d) => `${d.path} (${d.reason})`).join(', ')
         messages.push({
           role: 'user',
-          content: `The task is not done. "${check}" fails with exit code ${result.check!.code}:\n${result.check!.output}${lost ? `\n\nThese changes were thrown away: ${lost}` : ''}\n\nFix the cause, then call finish_task again.`,
+          content: `${next.message}${lost ? `\n\nThese changes were thrown away: ${lost}` : ''}\n\nFix the cause, then call finish_task again${check ? '' : ' with test_command'}.`,
         })
       }
     } catch (e) {
       if (!limit.aborted || stop?.aborted) throw e
       result.reason = `Stopped after ${maxMinutes} minutes`
+      // Kept, so a follow-up can go on from here.
+      Object.assign(result, await snapshot.collect(allow))
     }
-    result.changedTests = result.changes.map((c) => c.path).filter(isTest)
+    // New tests can't weaken existing ones.
+    result.changedTests = result.changes.filter((c) => c.kind !== 'added').map((c) => c.path).filter(isTest)
     await fs.writeFile(path.join(dir, 'changes.patch'), await snapshot.patch())
   } catch (e) {
     result.status = 'failed'
@@ -223,12 +322,25 @@ export async function runTask(
   return result
 }
 
-/** Copies the recorded changes into the project folder. Only this and undoTask write there. */
-export async function applyTask(id: string) {
+/**
+ * Copies the recorded changes into the project folder. Only this and undoTask write there. The work of a failed task
+ * only with `anyway`, as nothing confirmed it.
+ */
+export async function applyTask(id: string, anyway = false) {
   const result = await loadResult(id)
-  if (result.status === 'failed') throw new Error(`Task ${id} failed, so its changes are not applied. You can read them in ${path.join(taskDir(id), 'changes.patch')}`)
+  if (result.status === 'failed' && result.broken) throw new Error(`Task ${id} ended with an error, so it has no changes to apply`)
+  if (result.status === 'failed' && !anyway)
+    throw new Error(`Task ${id} failed (${result.reason ?? 'unknown reason'}), so nothing confirms its changes. Apply them anyway if you want to try them yourself.`)
   if (result.applied) throw new Error(`Task ${id} was already applied on ${result.applied}`)
   if (!result.changes.length) throw new Error(`Task ${id} changed no files`)
+  if (result.includes && (await loadResult(result.includes).catch(() => undefined))?.applied)
+    throw new Error('This result already contains the changes of the earlier task, which is applied. Take that one out first, then apply this one.')
+  const ids = await fs.readdir(path.join(DATA_DIR, 'tasks')).catch(() => [] as string[])
+  for (const other of ids) {
+    const later = other === id ? undefined : await loadResult(other).catch(() => undefined)
+    if (later?.includes === id && later.applied)
+      throw new Error('Nothing was written: these changes are already in your folder, as part of a follow-up task that contains them.')
+  }
   await new Snapshot(taskDir(id)).apply(result.folder)
   await saveResult({ ...result, applied: new Date().toISOString() })
   return result

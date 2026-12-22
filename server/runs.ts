@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { FolderList, FolderPreview, TaskDetails, TaskInput, TaskResult, TaskStep, TaskSummary } from '../shared/task-types.ts'
 import { currentOllama, DATA_DIR } from './config.ts'
 import { checkDocker, Container } from './container.ts'
+import { checkPackages } from './environment.ts'
 import { Ollama } from './ollama.ts'
 import { isRunning } from './process.ts'
 import type { StepRecord } from './record.ts'
@@ -190,10 +191,14 @@ export function taskInput(body: Record<string, unknown>): TaskInput {
     if (typeof value !== 'number' || !(value >= 1 && value <= max)) throw new Error(`${name} must be a number from 1 to ${max}`)
     return value
   }
-  const [folder, task, model] = [text('folder'), text('task'), text('model')]
+  const [folder, task, model, follows] = [text('folder'), text('task'), text('model'), text('follows')]
+  const packages = list('packages')
   if (!folder || !task || !model) throw new Error('A task needs a folder, a description and a model')
+  // Checks the id, as it becomes part of a path.
+  if (follows) taskDir(follows)
   return {
     folder: folderPath(folder), task, model, include: list('include'), allow: list('allow'), check: text('check'), setup: text('setup'),
-    image: text('image'), maxSteps: number('maxSteps', 500), maxMinutes: number('maxMinutes', 1440), think: body.think === true || undefined,
+    image: text('image'), packages: packages && checkPackages(packages), screen: body.screen === true || undefined, maxSteps: number('maxSteps', 500), maxMinutes: number('maxMinutes', 1440), think: body.think === true || undefined,
+    follows,
   }
 }

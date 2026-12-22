@@ -32,6 +32,7 @@ More help:
 - [Connecting to Ollama](docs/ollama.md): another computer, Tailscale, the API, common problems
 - [Installing Docker](docs/docker.md): Windows, macOS, Linux, common problems
 - [Letting a model work on a project](docs/agent.md): what is isolated and what isn't
+- [Comparing models](docs/benchmark.md): the overnight test suite and its page
 
 The setup saves the address as `OLLAMA_URL` in `.env`, which git ignores. You can also set it by hand, see `.env.example`.
 To use another port than 4620, set the environment variable `PORT`.
@@ -72,7 +73,8 @@ Attachments are sent again with every later message in the chat, as Ollama keeps
 
 Open **Projects** at the top, choose a folder and describe one small task. The model gets a copy of the folder inside a
 Docker container without network access. You can watch each step, read the changes, and then apply them or not. Nothing
-changes in your folder before that, and you can take applied changes out again.
+changes in your folder before that, and you can take applied changes out again. If the result is only partly right,
+**Continue this task** starts a follow-up with what you write.
 
 ![A finished task with its result and the changed lines](docs/project.png)
 
@@ -82,14 +84,24 @@ It needs git, [Docker](docs/docker.md) and a model that can use tools. The same 
 ## Compare models
 
 ```
+npm run bench -- --until 07:30
+```
+
+Gives every chat model the same tests overnight: coding with hidden tests, knowledge, reasoning puzzles, an essay,
+following instructions, and translations you rate yourself. The result is one page to look up which model to use for
+which job, with scores, time and every answer. See [docs/benchmark.md](docs/benchmark.md).
+
+For a quick speed comparison, one question per model:
+
+```
 node benchmark/run.mjs
 node benchmark/report.mjs
 ```
 
-The first command asks every chat model the same question, one at a time, and saves timings and answers to
-`benchmark/results.json`. Models already in that file are skipped: add `--fresh` to start over, or name models to
-measure only those. The second command turns the file into `benchmark/report.html`, a single page that works offline.
-Don't use the Ollama server during a run, as that distorts the timings. Both files are yours and ignored by git.
+The first command saves timings and answers to `benchmark/results.json`. Models already in that file are skipped: add
+`--fresh` to start over, or name models to measure only those. The second command turns the file into
+`benchmark/report.html`. Don't use the Ollama server during a run, as that distorts the timings. These files are yours
+and ignored by git.
 
 ## Privacy and security
 
@@ -129,6 +141,7 @@ npm test        # container tests are skipped if Docker isn't running
 - `server/workspace.ts`, `server/tools.ts`: path checks and the tools the model can call
 - `server/loop.ts`, `server/ollama.ts`: the conversation with the model
 - `benchmark/agent-check.ts`, `benchmark/agent-cases.ts`: the model check and its tasks
+- `benchmark/suite/`: the test suite: `tests.ts` the tests, `run.ts` runs them, `score.ts` counts, `report.ts` builds the page
 
 ## Licence
 

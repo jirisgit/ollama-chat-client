@@ -129,7 +129,10 @@ async function agent(req: IncomingMessage, res: ServerResponse, action: string, 
     }
     if (call === 'POST run') return { id: await startTask(taskInput(await readJson(req, 200_000))) }
     if (call === 'POST stop') return stopTask(await id()), {}
-    if (call === 'POST apply') return await applyTask(await id()), {}
+    if (call === 'POST apply') {
+      const body = await readJson(req)
+      return await applyTask(String(body.id ?? ''), body.anyway === true), {}
+    }
     if (call === 'POST undo') return await undoTask(await id()), {}
     if (call === 'POST remove') return await removeTask(await id()), {}
   }

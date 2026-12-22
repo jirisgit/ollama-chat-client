@@ -5,7 +5,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { replaceOnce } from './edit.ts'
 import { makeRoom, runLoop } from './loop.ts'
-import { callsFromText, type Turn, type WireMessage } from './ollama.ts'
+import { callsFromText, ModelError, type Turn, type WireMessage } from './ollama.ts'
 import { Snapshot } from './snapshot.ts'
 import { clean } from './text.ts'
 import { Toolbox } from './tools.ts'
@@ -51,8 +51,18 @@ test('edits match one place and keep line endings', () => {
   assert.equal(replaceOnce('if (a) {\n    go()\n}\n', 'go()', 'stop()'), 'if (a) {\n    stop()\n}\n')
   assert.equal(replaceOnce('{\n    a()\n    b()\n}', 'a()\nb()', 'c()\n  d()'), '{\n    c()\n      d()\n}')
   assert.equal(replaceOnce('a\nb\n', '2: b', '2: c'), 'a\nc\n')
-  assert.throws(() => replaceOnce('a\na\n', 'a', 'b'), /2 times \(lines 1, 2\)/)
-  assert.throws(() => replaceOnce('a', 'z', 'b'), /not found/)
+  assert.throws(() => replaceOnce('a\na\n', 'a', 'b'), /2 times \(lines 1, 2\)\. Give line/)
+  // A line number picks the nearest of several places, also when the indentation differs.
+  assert.equal(replaceOnce('x\n  a\ny\n  a\n', 'a', 'b', 4), 'x\n  a\ny\n  b\n')
+  assert.equal(replaceOnce('x\n  run()\ny\n  run()\n', 'run()\n', 'go()\n', 2), 'x\n  go()\ny\n  run()\n')
+  assert.throws(() => replaceOnce('a\nx\na\n', 'a', 'b', 2), /2 times/)
+  assert.throws(() => replaceOnce('a', 'z', 'b'), /not found\. Read the file again/)
+  // A near miss shows the lines it comes closest to, numbered, to copy from.
+  const file = 'def a():\n    pass\n\ndef start(self):\n    # Disable button to prevent re-entry\n    for child in self.winfo_children():\n        child.configure(state="disabled")\n'
+  assert.throws(
+    () => replaceOnce(file, '    # Disable buttons\n    for child in self.children():\n        child.configure(state="disabled")', 'x'),
+    /not found\. The closest text is at lines 5-7:\n5:     # Disable button to prevent re-entry\n6:     for child in self\.winfo_children\(\):\n7:         child\.configure\(state="disabled"\)\nCopy old_text exactly/,
+  )
   assert.throws(() => replaceOnce('a', 'a', 'a'), /same/)
 })
 
@@ -98,14 +108,19 @@ test('a search that never ends is stopped', { timeout: 60_000 }, async () => {
 
 const model = { name: 'fake', digest: '', tools: true, thinking: false, context: 16384 }
 const turn = (t: Partial<Turn>): Turn => ({
-  content: '', thinking: '', calls: [], truncated: false, promptTokens: 0, outputTokens: 1, outputMs: 1, loadMs: 0, ...t,
+  content: '', thinking: '', calls: [], truncated: false, promptTokens: 0, outputTokens: 1, outputMs: 1, promptMs: 0, loadMs: 0, doneReason: 'stop', ...t,
 })
-const loop = (turns: Partial<Turn>[], runTool = async (name: string) =>
+const loop = (turns: (Partial<Turn> | Error)[], runTool = async (name: string) =>
   name === 'finish_task' ? { text: '', finish: { summary: 'ok', blocked: false } } : { text: 'result' }) => {
   const messages: WireMessage[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'task' }]
   const steps = { used: 0, max: 10 }
   return runLoop({
-    chat: async () => turn(turns.shift() ?? {}), runTool, model, options: { num_ctx: 16384 }, messages, steps,
+    chat: async () => {
+      const next = turns.shift() ?? {}
+      if (next instanceof Error) throw next
+      return turn(next)
+    },
+    runTool, model, options: { num_ctx: 16384 }, messages, steps,
   }).then((end) => ({ ...end, messages, steps }))
 }
 const read = { name: 'read_file', args: { path: 'a' } }
@@ -118,6 +133,23 @@ test('the loop ends when the model finishes, repeats itself, or goes silent', as
   assert.equal((await loop([])).reason, 'repeating')
   assert.equal((await loop([{ content: 'Done.' }, { content: 'Done.' }])).reason, 'answered')
   assert.equal((await loop(Array.from({ length: 20 }, (_, i) => ({ calls: [{ name: 'read_file', args: { path: `${i}` } }] })))).reason, 'steps')
+})
+
+test('a tool call Ollama can\'t read goes back to the model, a few times', async () => {
+  const bad = new ModelError('tool \'[TOOL_CALLS]search\' not found', 'Let me look. ')
+  const json = new ModelError('invalid character \'o\' looking for beginning of object key string', '')
+  const ok = await loop([bad, json, { calls: [read] }, bad, { calls: [finish] }])
+  assert.equal(ok.reason, 'finished')
+  const notes = ok.messages.filter((m) => m.role === 'user' && m.content.startsWith('Your last tool call could not be read'))
+  assert.equal(notes.length, 3)
+  assert.match(notes[0].content, /exact names: .*read_file/)
+  assert.ok(ok.messages.some((m) => m.role === 'assistant' && m.content === 'Let me look. '))
+
+  const stuck = await loop([bad, bad, json, { calls: [finish] }])
+  assert.deepEqual([stuck.reason, stuck.steps.used], ['repeating', 3])
+  assert.match(stuck.summary, /couldn't read/)
+  // Other errors are not the model's.
+  await assert.rejects(loop([new ModelError('model requires more system memory', '')]), /memory/)
 })
 
 test('every tool call gets a result, also after finish_task', async () => {

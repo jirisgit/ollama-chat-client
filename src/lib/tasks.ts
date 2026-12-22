@@ -4,8 +4,8 @@ import type { FolderList, FolderPreview, TaskDetails, TaskInput, TaskStep, TaskS
 
 export const startTask = (input: TaskInput) => ask<{ id: string }>('/agent/run', input)
 export const stopTask = (id: string) => ask('/agent/stop', { id })
-/** Writes the changes into the project folder. */
-export const applyTask = (id: string) => ask('/agent/apply', { id })
+/** Writes the changes into the project folder. Those of a failed task only with `anyway`. */
+export const applyTask = (id: string, anyway = false) => ask('/agent/apply', { id, anyway })
 export const undoTask = (id: string) => ask('/agent/undo', { id })
 export const removeTask = (id: string) => ask('/agent/remove', { id })
 export const previewFolder = (folder: string, include: string[]) =>
@@ -19,12 +19,17 @@ export const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boole
 /** The form as typed. Lists of paths are separated by commas. */
 export type Draft = {
   folder: string; task: string; model: string; check: string; setup: string; allow: string; include: string; image: string; minutes: string; think: boolean
+  /** The id of the task this one continues, or empty. */
+  follows: string
+  packages: string
+  screen: boolean
 }
 
 export const toDraft = (input: TaskInput): Draft => ({
   folder: input.folder, task: input.task, model: input.model, check: input.check ?? '', setup: input.setup ?? '',
   allow: input.allow?.join(', ') ?? '', include: input.include?.join(', ') ?? '', image: input.image ?? '',
-  minutes: input.maxMinutes ? String(input.maxMinutes) : '', think: !!input.think,
+  minutes: input.maxMinutes ? String(input.maxMinutes) : '', think: !!input.think, follows: input.follows ?? '',
+  packages: input.packages?.join(', ') ?? '', screen: !!input.screen,
 })
 
 export const pathList = (text: string) => text.split(',').map((p) => p.trim()).filter(Boolean)

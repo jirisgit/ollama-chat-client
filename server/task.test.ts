@@ -10,7 +10,8 @@ import { after, before, test } from 'node:test'
 const root = await fs.mkdtemp(path.join(tmpdir(), 'agent-task-'))
 process.env.AGENT_DATA_DIR = path.join(root, 'data')
 const { Ollama } = await import('./ollama.ts')
-const { applyTask, guessImage, runTask, taskDir, undoTask } = await import('./task.ts')
+const { guessImage } = await import('../shared/images.ts')
+const { applyTask, runTask, taskDir, undoTask } = await import('./task.ts')
 
 /** Each entry is the message of one answer. */
 let script: object[] = []

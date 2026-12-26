@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
+import { guessImage } from '../shared/images.ts'
 import type { FolderList, FolderPreview, TaskDetails, TaskInput, TaskResult, TaskStep, TaskSummary } from '../shared/task-types.ts'
 import { currentOllama, DATA_DIR } from './config.ts'
 import { checkDocker, Container } from './container.ts'
 import { checkPackages } from './environment.ts'
+import { checkLocal, LocalBox } from './local.ts'
 import { Ollama } from './ollama.ts'
 import { isRunning } from './process.ts'
 import type { StepRecord } from './record.ts'
@@ -20,7 +22,9 @@ type Run = { stop: AbortController; end?: Promise<unknown>; id?: string; record?
 let active: Run | undefined
 
 /** Resolves as soon as the task has an id. Problems before that, such as Docker not running, leave no record. */
-export async function startTask(input: TaskInput, ready = checkDocker, startBox: StartBox = Container.start) {
+export async function startTask(
+  input: TaskInput, ready = input.local ? checkLocal : checkDocker, startBox: StartBox = input.local ? LocalBox.start : Container.start,
+) {
   if (active) throw new Error('A task is already running. Wait until it is done, or stop it.')
   const run: Run = { stop: new AbortController() }
   active = run
@@ -130,6 +134,7 @@ export async function previewFolder(raw: string, include: string[] = []): Promis
     const { files, leftOut } = await new Snapshot(dir).preview(folder, include)
     return {
       folder, files: files.length, bytes: files.reduce((n, f) => n + f.bytes, 0), leftOut: leftOut.slice(0, 100),
+      image: guessImage(files.map((f) => f.path)),
       suggested: await suggest(folder, new Set(files.map((f) => f.path))),
     }
   } finally {
@@ -198,7 +203,7 @@ export function taskInput(body: Record<string, unknown>): TaskInput {
   if (follows) taskDir(follows)
   return {
     folder: folderPath(folder), task, model, include: list('include'), allow: list('allow'), check: text('check'), setup: text('setup'),
-    image: text('image'), packages: packages && checkPackages(packages), screen: body.screen === true || undefined, maxSteps: number('maxSteps', 500), maxMinutes: number('maxMinutes', 1440), think: body.think === true || undefined,
+    local: body.local === true || undefined, image: text('image'), packages: packages && checkPackages(packages), screen: body.screen === true || undefined, maxSteps: number('maxSteps', 500), maxMinutes: number('maxMinutes', 1440), think: body.think === true || undefined,
     follows,
   }
 }

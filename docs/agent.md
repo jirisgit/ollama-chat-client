@@ -2,13 +2,13 @@
 
 A model can also carry out a task in a project folder. It works on a copy inside a sealed Docker container, and you
 decide whether its changes reach your files. You need git, [Docker](docker.md) with Linux containers, and a model that can
-use tools.
+use tools. It also works [without Docker](#without-docker), but then nothing is isolated.
 
 ## In the app
 
 Open **Projects** at the top and fill in the form:
 
-- **Project folder:** the form shows how many files the model would get, and which ones are left out. To start a new project, make an empty folder with **New folder** in **Browse**: the model then starts from scratch. Set a Docker image under **Limits and options** if it needs Python or Node, because an empty folder gives no hint.
+- **Project folder:** the form shows how many files the model would get, and which ones are left out. To start a new project, make an empty folder with **New folder** in **Browse**: the model then starts from scratch. Pick a **Docker image** below the folder, such as Python or Node, because an empty folder gives no hint.
 - **Task:** one small, clear step. Name the files if you know them.
 - **Check:** a command that only succeeds if the task is done, such as `npm test`. Optional. Without a check, the model
   has to write a test of its own and name its command when it finishes. The app runs that test, and if it fails, the
@@ -21,8 +21,8 @@ Open **Projects** at the top and fill in the form:
   test that presses the button notices it. Message boxes print their text and answer OK or yes at once, and file
   dialogs return nothing, because nobody can click there and a test would otherwise wait forever. Packages work with images based on Debian or Ubuntu, such as
   `python:3.13-slim` or `node:24-slim`.
-- **Limits and options:** which files may change, which files are copied, the Docker image and the time limit. Without
-  an image, the app picks one from the project: from `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod` or
+- **Limits and options:** which files may change, which files are copied, the Docker image and the time limit. The
+  image list has Node, Python, Go, Rust and plain Linux, and **Other…** takes any image name. With **Automatic**, the app picks one from the project: from `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod` or
   `Cargo.toml` in the top folder, or else from the kind of source file there are most of, so `src/main.py` gives
   `python:3.13-slim`. At the start the model is told which common programs the container has and which it lacks, such
   as Python or ffmpeg, and if a test needs one that is missing, it says so instead of working around it.
@@ -42,6 +42,22 @@ If a model writes a tool call that Ollama can't read, the model is told so and t
 in a row the task fails with that reason. If the text it wants to replace in a file isn't there, it is shown the lines
 that come closest, so it can correct the edit without reading the file again.
 
+## Without Docker
+
+Set **Commands run** to **On this computer, without Docker**, or add `--local` on the command line. The model still works
+on a copy, and the result is still a patch that you apply or not. But nothing is isolated:
+
+- The model's commands run with your rights and without asking you first. They can read, change or delete any of your files, including
+  the project itself and the secret files that are left out of the copy, and they can use the network.
+- The model is told to stay in its copy and not to install anything. That is a request, not a barrier.
+- There is no limit on memory or processors. A program that a command leaves running in the background may go on after the
+  task, on Windows in particular.
+- Environment variables whose names look like passwords or keys are not passed on. That is a precaution, not protection.
+
+The project must run with what is installed on your computer, so the Docker image, system packages and virtual screen are not
+available. On Windows, commands run in the `sh` that comes with Git for Windows. Use this only with a model and a project you trust, and prefer
+Docker otherwise. Picking a folder you haven't used before with **Browse** switches back to Docker. Typing a path keeps the setting.
+
 ## On the command line
 
 ```
@@ -56,6 +72,8 @@ npm run agent -- run ../converter --model gpt-oss:20b --image python:3.13-slim -
 The app also lists these tasks. `npm run agent -- --help` shows all options.
 
 ## How it is isolated
+
+This is about tasks in a container. [Without Docker](#without-docker), "Inside" doesn't apply.
 
 | | What is controlled |
 |---|---|

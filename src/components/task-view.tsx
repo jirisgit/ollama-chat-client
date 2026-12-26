@@ -32,6 +32,7 @@ export function StateMark({ task, iconOnly = false }: { task: TaskSummary; iconO
 
 function Conditions({ input }: { input: TaskInput }) {
   const list = [
+    ['Commands run', input.local ? 'on this computer, without Docker' : undefined],
     ['Check', input.check], ['Preparation', input.setup], ['May only change', input.allow?.join(', ')],
     ['Gets only', input.include?.join(', ')], ['Image', input.image], ['Packages', input.packages?.join(', ')], ['Virtual screen', input.screen ? 'yes' : undefined],
     ['Time limit', input.maxMinutes && `${input.maxMinutes} minutes`],

@@ -1,6 +1,7 @@
 # Installing Docker
 
-You only need Docker to [let a model work on a project](agent.md). Chatting works without it.
+You only need Docker to [let a model work on a project](agent.md) in isolation. Chatting works without it, and so do
+projects, but then [nothing is isolated](agent.md#without-docker).
 
 ## Windows
 

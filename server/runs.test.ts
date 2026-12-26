@@ -42,7 +42,7 @@ after(async () => {
 })
 
 /** Every answer has some of these. */
-type Answer = { error: string; steps: object[]; folder: string; files: number; suggested: object; leftOut: { path: string }[]; folders: { path: string }[] }
+type Answer = { error: string; steps: object[]; folder: string; files: number; image: string; suggested: object; leftOut: { path: string }[]; folders: { path: string }[] }
 
 async function api(route: string, body?: object, headers: Record<string, string> = {}) {
   const res = await fetch(`http://127.0.0.1:${port(app)}/agent/${route}`, {
@@ -153,6 +153,31 @@ test('only one task runs at a time, and it can be stopped', async () => {
   await finished(await start(input))
 })
 
+test('without Docker, a task runs on this computer, on a copy and with a warning to the model', async () => {
+  const { folder, text } = await project()
+  script = [
+    call('run_command', { command: 'cat "a b.txt"; ls -a' }), good[0],
+    call('finish_task', { summary: 'did it', test_command: 'grep good "a b.txt"' }),
+  ]
+  const id = await startTask(taskInput({ folder, task: 'make it good', model: 'fake', local: true }))
+  const { summary, steps, result } = await finished(id)
+  assert.deepEqual([summary.state, summary.input.local, result!.selfCheck?.code], ['unverified', true, 0])
+  const listed = steps.find((s) => s.kind === 'result')
+  assert.ok(listed?.kind === 'result' && listed.text.startsWith('bad\n') && !listed.text.includes('.env'))
+  assert.ok(steps.some((s) => s.kind === 'stage' && s.text.startsWith('Commands are not isolated')))
+  assert.ok(steps.some((s) => s.kind === 'stage' && /^On this computer: .*node/.test(s.text)))
+  const { messages } = JSON.parse(await fs.readFile(path.join(root, 'data', 'tasks', id, 'inputs.json'), 'utf8'))
+  assert.match(messages[0].content, /directly on the user's own computer[\s\S]*Stay in the current folder/)
+  assert.doesNotMatch(JSON.stringify(messages), /container/)
+  assert.equal(await text(), 'bad\n')
+  assert.equal((await api('apply', { id })).status, 200)
+  assert.equal(await text(), 'good\n')
+
+  // Only on purpose, and not together with what only a container has.
+  assert.equal(taskInput({ folder, task: 't', model: 'fake', local: 'yes' }).local, undefined)
+  await assert.rejects(startTask({ folder, task: 't', model: 'fake', local: true, packages: ['ffmpeg'] }), /need Docker/)
+})
+
 test('a task whose program ended is shown as interrupted', async () => {
   const dir = path.join(root, 'data', 'tasks', '202001010000-abcdef')
   await fs.mkdir(dir, { recursive: true })
@@ -166,6 +191,7 @@ test('a folder is previewed without secrets and without being changed', async ()
   const { data } = await api(`preview?folder=${encodeURIComponent(`"${folder}"`)}`)
   assert.deepEqual([data.folder, data.files, data.suggested], [folder, 2, { check: 'npm test', setup: 'npm install' }])
   assert.deepEqual(data.leftOut.map((f) => f.path), ['.env'])
+  assert.equal(data.image, 'node:24-slim')
   assert.deepEqual((await fs.readdir(folder)).sort(), ['.env', 'a b.txt', 'package.json'])
   assert.equal((await api('preview?folder=relative')).status, 400)
   const { data: list } = await api(`folders?path=${encodeURIComponent(path.join(root))}`)

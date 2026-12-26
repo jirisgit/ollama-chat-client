@@ -53,7 +53,7 @@ export const TOOLS: ToolDefinition[] = [
     path: text('File to write'),
     content: text('Complete content'),
   }, ['path', 'content']),
-  tool('run_command', 'Run a shell command in the project folder, for example tests. There is no network.', {
+  tool('run_command', 'Run a shell command in the project folder, for example tests.', {
     command: text('Command for sh'),
   }, ['command']),
   tool('finish_task', 'Call this once when the task is done, or when it can\'t be done.', {

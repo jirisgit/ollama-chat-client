@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronRight, FolderOpen, Play } from 'lucide-react'
 import { FolderPicker } from '@/components/folder-picker'
+import { ImageSelect } from '@/components/image-select'
 import { ModelSelect } from '@/components/model-select'
 import { Busy, Note } from '@/components/notes'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import type { Model } from '@/lib/ollama'
 import { getDocker } from '@/lib/setup'
@@ -14,7 +16,7 @@ import type { DockerStatus } from '../../shared/setup-types'
 import type { FolderPreview, TaskSummary } from '../../shared/task-types'
 
 const DRAFT = 'ollama-task-draft'
-const EMPTY: Draft = { folder: '', task: '', model: '', check: '', setup: '', allow: '', include: '', image: '', minutes: '', think: false, follows: '', packages: '', screen: false }
+const EMPTY: Draft = { folder: '', task: '', model: '', check: '', setup: '', allow: '', include: '', image: '', minutes: '', think: false, follows: '', packages: '', screen: false, local: false }
 
 const size = (bytes: number) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`)
 
@@ -28,7 +30,7 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
   )
 }
 
-function DockerNote({ onSetup }: { onSetup: () => void }) {
+function DockerNote({ onSetup, onLocal }: { onSetup: () => void; onLocal: () => void }) {
   const [docker, setDocker] = useState<DockerStatus>()
   const [round, setRound] = useState(0)
   useEffect(() => {
@@ -44,9 +46,10 @@ function DockerNote({ onSetup }: { onSetup: () => void }) {
       <p>{docker.state === 'missing' ? 'This needs Docker, which is not installed on this computer.'
         : docker.state === 'stopped' ? 'This needs Docker, which is not running.'
         : 'This needs Docker with Linux containers. It is set to Windows containers.'}</p>
-      <div className="flex gap-2">
-        <Button variant="outline" size="xs" onClick={onSetup}>Show me how</Button>
-        <Button variant="outline" size="xs" onClick={() => setRound(round + 1)}>Check again</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="xs" onClick={onSetup}>Show me how</Button>
+        <Button type="button" variant="outline" size="xs" onClick={() => setRound(round + 1)}>Check again</Button>
+        <Button type="button" variant="outline" size="xs" onClick={onLocal}>Work without Docker</Button>
       </div>
     </Note>
   )
@@ -101,7 +104,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
   /** A folder used before brings back its commands and limits. */
   const pickFolder = (next: string) => {
     const last = tasks.find((t) => t.input.folder === next)
-    set(last ? { ...toDraft(last.input), task: draft.task, model: draft.model || last.input.model, follows: '' } : { folder: next, check: '', setup: '', allow: '', include: '', image: '', follows: '', packages: '', screen: false })
+    set(last ? { ...toDraft(last.input), task: draft.task, model: draft.model || last.input.model, follows: '' } : { folder: next, check: '', setup: '', allow: '', include: '', image: '', follows: '', packages: '', screen: false, local: false })
     setPicking(false)
   }
   const recent = [...new Set(tasks.map((t) => t.input.folder))].filter((f) => f !== folder).slice(0, 4)
@@ -113,6 +116,8 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
   const minutes = draft.minutes.trim() ? Number(draft.minutes) : undefined
   const ready = folder && draft.task.trim() && model && !now?.error && !(minutes !== undefined && !(minutes >= 1 && minutes <= 1440))
 
+  const empty = now?.data?.files === 0
+
   const submit = async () => {
     if (!ready || starting) return
     setStarting(true)
@@ -120,7 +125,8 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
     try {
       const { id } = await startTask({
         folder, task: draft.task, model, check: draft.check, setup: draft.setup, allow: pathList(draft.allow), include: pathList(draft.include),
-        image: draft.image, maxMinutes: minutes, think: draft.think, follows: earlier?.id, packages: pathList(draft.packages), screen: draft.screen,
+        maxMinutes: minutes, think: draft.think, follows: earlier?.id,
+        ...(draft.local ? { local: true } : { image: draft.image, packages: pathList(draft.packages), screen: draft.screen }),
       })
       sessionStorage.removeItem(DRAFT)
       onStarted(id)
@@ -134,6 +140,13 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
     const command = now?.data?.suggested[name]
     return command && command !== draft[name] ? <Button type="button" variant="outline" size="sm" onClick={() => set({ [name]: command })}>Use {command}</Button> : null
   }
+
+  // In plain sight for a new project, which has no files to go by. Otherwise among the options.
+  const imageField = (
+    <Field id="task-image" label="Docker image" hint={empty ? 'What the project is written in. An empty folder gives no hint, so automatic means plain Linux.' : 'Automatic goes by the files of the project.'}>
+      <ImageSelect key={folder} value={draft.image} guess={now?.data?.image} onChange={(image) => set({ image })} />
+    </Field>
+  )
 
   return (
     <form
@@ -149,10 +162,28 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
       <div className="space-y-1">
         <h2 className="text-base font-medium">New task</h2>
         <p className="text-muted-foreground">
-          The model works on a copy of your folder in a sealed container. Your files only change when you apply the result.
+          {draft.local
+            ? 'The model works on a copy of your folder, directly on this computer. You decide whether to apply the result.'
+            : 'The model works on a copy of your folder in a sealed container. Your files only change when you apply the result.'}
         </p>
       </div>
-      <DockerNote onSetup={onSetup} />
+      <Field id="task-where" label="Commands run">
+        <Select value={draft.local ? 'local' : 'docker'} onValueChange={(where) => set({ local: where === 'local' })}>
+          <SelectTrigger id="task-where" className="w-full min-w-0 sm:w-80"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper" align="start">
+            <SelectGroup>
+              <SelectItem value="docker">In a sealed Docker container</SelectItem>
+              <SelectItem value="local">On this computer, without Docker</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </Field>
+      {draft.local ? (
+        <Note>
+          <p>Nothing is isolated. The model's commands run with your rights and without asking you first: they can read, change or delete any of your files and use the network.</p>
+          <p className="text-muted-foreground">The model is told to stay in its copy, but nothing enforces that. Your project must run with what is installed here.</p>
+        </Note>
+      ) : <DockerNote onSetup={onSetup} onLocal={() => set({ local: true })} />}
 
       <Field id="task-folder" label="Project folder">
         <div className="flex gap-2">
@@ -168,8 +199,8 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
         {now?.error && <Note>{now.error}</Note>}
         {now?.data && (
           <div className="text-xs text-muted-foreground">
-            {now.data.files === 0
-              ? 'The folder is empty, so the model starts a new project from scratch. Without project files to go by, it gets a plain Linux container: for Python or Node, set the Docker image under Limits and options, such as python:3.13-slim. Below, add what else the project needs.'
+            {empty
+              ? 'The folder is empty, so the model starts a new project from scratch.'
               : <>The model gets {now.data.files === 1 ? '1 file' : `${now.data.files.toLocaleString('en')} files`} ({size(now.data.bytes)}), without ignored files.</>}
             {now.data.leftOut.length > 0 && (
               <details>
@@ -182,6 +213,8 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
           </div>
         )}
       </Field>
+
+      {empty && !draft.local && imageField}
 
       <Field id="task-text" label="Task" hint="One small, clear step works best. Name the files if you know them.">
         <Textarea id="task-text" className="max-h-80 min-h-24" value={draft.task} placeholder="Fix the rounding in src/price.js. Half a cent and more must round up." onChange={(e) => set({ task: e.target.value })} />
@@ -210,14 +243,14 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
         </div>
       </Field>
 
-      <Field id="task-setup" label="Preparation" hint="Optional. Installs what the check needs, before the model starts. Only this step has network access, and it runs code from your project and its packages.">
+      <Field id="task-setup" label="Preparation" hint={`Optional. Installs what the check needs, before the model starts. ${draft.local ? 'It' : 'Only this step has network access, and it'} runs code from your project and its packages.`}>
         <div className="flex flex-wrap gap-2">
           <Input id="task-setup" className="min-w-48 flex-1 font-mono md:text-xs" value={draft.setup} spellCheck={false} autoComplete="off" placeholder="npm ci" onChange={(e) => set({ setup: e.target.value })} />
           {suggestion('setup')}
         </div>
       </Field>
 
-      <Field id="task-packages" label="System packages" hint="Optional. Debian packages the project needs to run, separated by commas. They are built into the Docker image once, with network access, and reused by later tasks.">
+      {!draft.local && <><Field id="task-packages" label="System packages" hint="Optional. Debian packages the project needs to run, separated by commas. They are built into the Docker image once, with network access, and reused by later tasks.">
         <Input id="task-packages" className="font-mono md:text-xs" value={draft.packages} spellCheck={false} autoComplete="off" placeholder="ffmpeg" onChange={(e) => set({ packages: e.target.value })} />
       </Field>
       <label className="flex items-start gap-2">
@@ -226,7 +259,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
           <span className="font-medium">Virtual screen, for programs with a window</span>
           <span className="block text-xs text-muted-foreground">They can then run and be tested. In Python, an error in a Tkinter button handler ends the program, so a test notices it.</span>
         </span>
-      </label>
+      </label></>}
 
       <Collapsible defaultOpen={!!(draft.allow || draft.include || draft.image || draft.minutes || draft.think)}>
         <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -240,9 +273,7 @@ export function TaskForm({ tasks, initial, models, loadingModels, onRefreshModel
             <Input id="task-include" value={draft.include} spellCheck={false} placeholder="src, tests, package.json" onChange={(e) => set({ include: e.target.value })} />
           </Field>
           <div className="grid gap-5 sm:grid-cols-2">
-            <Field id="task-image" label="Docker image" hint="Empty means chosen from the project.">
-              <Input id="task-image" value={draft.image} spellCheck={false} placeholder="node:24-slim" onChange={(e) => set({ image: e.target.value })} />
-            </Field>
+            {!empty && !draft.local && imageField}
             <Field id="task-minutes" label="Time limit in minutes">
               <Input id="task-minutes" type="number" min={1} max={1440} value={draft.minutes} placeholder="45" onChange={(e) => set({ minutes: e.target.value })} />
             </Field>

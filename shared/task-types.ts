@@ -9,8 +9,14 @@ export type TaskInput = {
   allow?: string[]
   /** Decides whether the task passed. Run by this program, not by the model. */
   check?: string
-  /** Prepares the container, with network access and before the model starts. */
+  /** Installs what the task needs, with network access and before the model starts. */
   setup?: string
+  /**
+   * Without Docker: commands run directly on this computer, with the user's rights and network. The model still works on
+   * a copy, but nothing isolates it.
+   */
+  local?: boolean
+  /** Docker image. Default: guessed from the files. */
   image?: string
   /** Debian packages built into the image, such as ffmpeg. */
   packages?: string[]
@@ -82,6 +88,8 @@ export type FolderPreview = {
   files: number
   bytes: number
   leftOut: Inputs['leftOut']
+  /** The Docker image a task gets if none is chosen. */
+  image: string
   /** Guessed from the project's files. Never used without being asked for. */
   suggested: { check?: string; setup?: string }
 }

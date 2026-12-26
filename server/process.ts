@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 
 export type ProcessResult = { code: number | null; stdout: Buffer; stderr: string; timedOut: boolean; cut: boolean }
 
@@ -10,6 +10,27 @@ export type ProcessOptions = {
   timeoutMs?: number
   /** Output beyond this is dropped from the middle, so endless output can't fill memory. */
   maxBytes?: number
+  /**
+   * For a shell that starts other programs: ends those too, and doesn't wait for one left running in the background.
+   * On Windows, one whose parent has already ended can't be found and goes on.
+   */
+  tree?: boolean
+}
+
+/** How long to wait for remaining output after the program itself has ended. */
+const GRACE_MS = 1_000
+
+function endTree(child: ChildProcess) {
+  if (!child.pid) return
+  if (process.platform === 'win32') spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill())
+  else {
+    try {
+      // The whole process group.
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // It has already ended.
+    }
+  }
 }
 
 /** Collects a stream, keeping its first and last part. */
@@ -47,20 +68,21 @@ class Capture {
   }
 }
 
-/** Runs a program directly, without a shell. Only used for git and docker, never for text from a model. */
+/** Runs a program directly, without a shell of its own. Text from a model only gets here through a container or local.ts. */
 export function runProcess(file: string, args: string[], options: ProcessOptions = {}): Promise<ProcessResult> {
-  const { cwd, env, input, signal, timeoutMs, maxBytes = 1_000_000 } = options
+  const { cwd, env, input, signal, timeoutMs, maxBytes = 1_000_000, tree = false } = options
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted()
-    const child = spawn(file, args, { cwd, env, windowsHide: true, stdio: 'pipe' })
+    const child = spawn(file, args, { cwd, env, windowsHide: true, stdio: 'pipe', detached: tree && process.platform !== 'win32' })
+    const end = () => (tree ? endTree(child) : child.kill())
     const out = new Capture(maxBytes)
     const err = new Capture(maxBytes)
     let timedOut = false
     const timer = timeoutMs && setTimeout(() => {
       timedOut = true
-      child.kill()
+      end()
     }, timeoutMs)
-    const abort = () => child.kill()
+    const abort = end
     signal?.addEventListener('abort', abort)
     const finish = () => {
       if (timer) clearTimeout(timer)
@@ -71,6 +93,14 @@ export function runProcess(file: string, args: string[], options: ProcessOptions
     child.on('error', (e) => {
       finish()
       reject(e)
+    })
+    if (tree) child.on('exit', () => {
+      if (process.platform !== 'win32') endTree(child)
+      // A program left running may hold the output open, which would delay "close" until it ends.
+      setTimeout(() => {
+        child.stdout.destroy()
+        child.stderr.destroy()
+      }, GRACE_MS).unref()
     })
     child.on('close', (code) => {
       finish()

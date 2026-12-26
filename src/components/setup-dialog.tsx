@@ -163,8 +163,8 @@ function DockerStep({ platform }: { platform: SetupStatus['platform'] }) {
   return (
     <>
       <p className="text-muted-foreground">
-        Optional. You only need Docker to let a model work on a project folder. It then works on a copy, inside a sealed
-        container. Chatting works without it.
+        Optional. Docker lets a model work on a project folder safely: on a copy, inside a sealed container. That also works
+        without Docker, but then nothing isolates the model's commands from this computer. Chatting doesn't need it.
       </p>
       {!docker && !error && <Busy>Looking for Docker…</Busy>}
       {error && <Note>{error}</Note>}

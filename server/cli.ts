@@ -4,13 +4,15 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { currentOllama, DATA_DIR } from './config.ts'
 import { checkDocker } from './container.ts'
+import { checkLocal } from './local.ts'
 import { Ollama } from './ollama.ts'
 import { Snapshot } from './snapshot.ts'
 import type { TaskResult } from '../shared/task-types.ts'
 import { applyTask, loadResult, runTask, taskDir, undoTask } from './task.ts'
 import { clean, shorten } from './text.ts'
 
-const HELP = `Runs a model on a copy of a project folder, inside a sealed container.
+const HELP = `Runs a model on a copy of a project folder, inside a sealed container
+or, with --local, directly on this computer.
 
   npm run agent -- run <folder> --model <name> --task "<text>" [options]
   npm run agent -- inputs <folder> [--include <path>]   show which files the model would get
@@ -26,6 +28,8 @@ Options for run:
   --allow <path>       let the task change only these files or folders (repeatable, globs allowed)
   --check "<command>"  command that must succeed for the task to pass
   --setup "<command>"  prepares the container, for example "npm ci". Only this step has network access
+  --local              work without Docker. Commands of the model then run directly on this computer, with your rights
+                       and network access: nothing keeps them from reading or changing your other files
   --image <name>       Docker image, chosen from the project if left out
   --steps <n>          limit for model answers, default 30
   --minutes <n>        time limit, default 45
@@ -64,7 +68,7 @@ async function main() {
       include: { type: 'string', multiple: true }, allow: { type: 'string', multiple: true },
       check: { type: 'string' }, setup: { type: 'string' }, image: { type: 'string' },
       steps: { type: 'string' }, minutes: { type: 'string' }, think: { type: 'boolean' }, follows: { type: 'string' },
-      package: { type: 'string', multiple: true }, screen: { type: 'boolean' }, anyway: { type: 'boolean' }, help: { type: 'boolean' },
+      package: { type: 'string', multiple: true }, screen: { type: 'boolean' }, local: { type: 'boolean' }, anyway: { type: 'boolean' }, help: { type: 'boolean' },
     },
   })
   const [command, target] = positionals
@@ -80,10 +84,10 @@ async function main() {
   if (command === 'run') {
     const task = values['task-file'] ? await fs.readFile(path.resolve(from, values['task-file']), 'utf8') : values.task
     if (!target || !values.model || !task?.trim()) return fail('run needs a folder, --model and --task')
-    await checkDocker()
+    await (values.local ? checkLocal() : checkDocker())
     const stop = new AbortController()
     process.once('SIGINT', () => {
-      out('\nStopping and removing the container...\n')
+      out(values.local ? '\nStopping...\n' : '\nStopping and removing the container...\n')
       stop.abort(new Error('Stopped'))
     })
     // Checks the id, as it becomes part of a path.
@@ -91,7 +95,7 @@ async function main() {
     const result = await runTask(
       {
         folder: path.resolve(from, target), task: task.trim(), model: values.model, include: values.include, allow: values.allow,
-        check: values.check, setup: values.setup, image: values.image, think: values.think, packages: values.package, screen: values.screen,
+        check: values.check, setup: values.setup, local: values.local, image: values.image, think: values.think, packages: values.package, screen: values.screen,
         maxSteps: number('steps'), maxMinutes: number('minutes'), follows: values.follows,
       },
       new Ollama(currentOllama().url),

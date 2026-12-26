@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { guessImage } from '../shared/images.ts'
 import type { TaskInput, TaskResult } from '../shared/task-types.ts'
 import { DATA_DIR } from './config.ts'
 import { Container } from './container.ts'
 import { describe, prepareImage } from './environment.ts'
+import { LocalBox } from './local.ts'
 import { runLoop, type LoopOptions } from './loop.ts'
 import type { ModelInfo, Ollama, WireMessage } from './ollama.ts'
 import { StepRecord } from './record.ts'
@@ -12,7 +14,7 @@ import { shorten } from './text.ts'
 import { Toolbox } from './tools.ts'
 import { Workspace } from './workspace.ts'
 
-/** The container, or a stand-in for tests. */
+/** The container, this computer itself, or a stand-in for tests. */
 export type Box = Pick<Container, 'exec' | 'seal' | 'remove'>
 export type StartBox = (id: string, work: string, image: string, setup: boolean, signal?: AbortSignal, screen?: boolean) => Promise<Box>
 
@@ -25,25 +27,6 @@ export type TaskEvents = Pick<LoopOptions, 'onText' | 'onTurn' | 'onTool'> & {
 const CHECK_LIMIT_MS = 10 * 60_000
 const SETUP_LIMIT_MS = 20 * 60_000
 const CHECK_TRIES = 3
-const MARKERS = [
-  ['package.json', 'node:24-slim'], ['pyproject.toml', 'python:3.13-slim'], ['requirements.txt', 'python:3.13-slim'],
-  ['go.mod', 'golang:1'], ['Cargo.toml', 'rust:1-slim'],
-]
-const BY_TYPE: [RegExp, string][] = [
-  [/\.pyw?$/i, 'python:3.13-slim'], [/\.[cm]?[jt]sx?$/i, 'node:24-slim'], [/\.go$/i, 'golang:1'], [/\.rs$/i, 'rust:1-slim'],
-]
-
-/** From a file in the top folder that names the language, or else from the kind of source file there are most of. */
-export function guessImage(paths: string[]) {
-  const marker = MARKERS.find(([name]) => paths.includes(name))
-  if (marker) return marker[1]
-  const counts = new Map<string, number>()
-  for (const file of paths) {
-    const image = BY_TYPE.find(([type]) => type.test(file))?.[1]
-    if (image) counts.set(image, (counts.get(image) ?? 0) + 1)
-  }
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'debian:stable-slim'
-}
 
 /** Looked for in the container, so the model knows at once what it can't run. */
 const PROGRAMS = ['python3', 'pip', 'node', 'npm', 'go', 'cargo', 'gcc', 'make', 'git', 'ffmpeg']
@@ -67,9 +50,18 @@ export async function loadResult(id: string) {
 
 export const saveResult = (result: TaskResult) => save(taskDir(result.id), 'result.json', result)
 
-function systemPrompt(allow: string[], notes: string) {
+const SYSTEMS: Partial<Record<NodeJS.Platform, string>> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
+const SYSTEM = SYSTEMS[process.platform] ?? process.platform
+
+/** What the model is told when nothing isolates it. This asks for care, it doesn't enforce it. */
+const LOCAL_RULES = `Commands run directly on the user's own computer (${SYSTEM}), in ${process.platform === 'win32' ? 'the sh shell of Git for Windows' : 'sh'}. The current folder is a copy of the project. Nothing protects the rest of the computer, so be careful:
+- Stay in the current folder. Don't read, change or delete anything outside it.
+- Don't install programs, change settings, or stop programs you didn't start.
+- Don't leave programs running in the background.`
+
+function systemPrompt(allow: string[], notes: string, local: boolean) {
   return [
-    `You are a coding agent. You work alone on one task in a project folder. Commands run in a Linux container without network access.
+    `You are a coding agent. You work alone on one task in a project folder. ${local ? LOCAL_RULES : 'Commands run in a Linux container without network access.'}
 
 - Look first: use search and read_file before changing anything.
 - Make small edits with edit_file. Copy old_text exactly from the file.
@@ -82,8 +74,8 @@ function systemPrompt(allow: string[], notes: string) {
 }
 
 /** Without a check, the model's own test is the only thing that runs what it built. */
-const testNote = (screen: boolean) =>
-  `There is no check for this task, so test your work yourself. Write a short test that runs what you built${screen ? ' (for a program with a window: create the window, then use its buttons, for example with widget.invoke())' : ''}, run it, and fix what fails. Test the real work on real input: don't replace the programs or functions that do the work with mocks. Create small sample files if you need them. When you call finish_task, give the test's command as test_command. It is run again to confirm your work. If the container lacks a program that the test needs, don't look for a way around it: call finish_task without test_command, and say in summary what is missing.`
+const testNote = (screen: boolean, place: string) =>
+  `There is no check for this task, so test your work yourself. Write a short test that runs what you built${screen ? ' (for a program with a window: create the window, then use its buttons, for example with widget.invoke())' : ''}, run it, and fix what fails. Test the real work on real input: don't replace the programs or functions that do the work with mocks. Create small sample files if you need them. When you call finish_task, give the test's command as test_command. It is run again to confirm your work. If the ${place} lacks a program that the test needs, don't look for a way around it: call finish_task without test_command, and say in summary what is missing.`
 
 const OUTCOMES = { passed: 'passed its check', unverified: 'done, but there was no check', failed: 'failed' }
 
@@ -120,9 +112,13 @@ async function projectNotes(work: string) {
 
 /** Runs one task from start to finish. The project folder is only read, never written. */
 export async function runTask(
-  input: TaskInput, ollama: Ollama, events: TaskEvents = {}, stop?: AbortSignal, startBox: StartBox = Container.start,
+  input: TaskInput, ollama: Ollama, events: TaskEvents = {}, stop?: AbortSignal, startBox: StartBox = input.local ? LocalBox.start : Container.start,
 ): Promise<TaskResult> {
   const { folder, task, check, setup, allow = [], include = [], maxSteps = 30, maxMinutes = 45 } = input
+  const local = !!input.local
+  const place = local ? 'computer' : 'container'
+  if (local && (input.image || input.packages?.length || input.screen))
+    throw new Error('A Docker image, system packages and the virtual screen need Docker. Leave them out to work without it.')
   const record = new StepRecord()
   const stage = (text: string) => {
     record.stage(text)
@@ -159,8 +155,8 @@ export async function runTask(
       image: input.image ?? guessImage(files.files.map((f) => f.path)),
       packages: input.packages, screen: input.screen,
     }
-    const image = await prepareImage(needs, stop, () => stage(`Preparing the environment: ${describe(needs)}. Only the first time, and it can take a few minutes.`))
-    stage(`Starting the container (${describe(needs)})`)
+    const image = local ? '' : await prepareImage(needs, stop, () => stage(`Preparing the environment: ${describe(needs)}. Only the first time, and it can take a few minutes.`))
+    stage(local ? 'Working on this computer, without a container' : `Starting the container (${describe(needs)})`)
     box = await startBox(id, snapshot.work, image, !!setup, stop, !!input.screen)
     if (setup) {
       stage(`Setup: ${setup}`)
@@ -169,11 +165,13 @@ export async function runTask(
     }
     await box.seal()
     if (setup) await snapshot.markBase()
-    stage('The container is sealed: no network, no access to other files')
-    const probe = await box.exec(`for p in ${PROGRAMS.join(' ')}; do command -v $p >/dev/null 2>&1 && echo $p; done; true`, 30_000, { signal: stop })
-    const present = probe.code === 0 ? PROGRAMS.filter((p) => probe.output.split(/\s+/).includes(p)) : undefined
-    const programs = present && `Of the common programs, it has ${present.join(', ') || 'none'}. It doesn't have ${PROGRAMS.filter((p) => !present.includes(p)).join(', ') || 'any others'}.`
-    if (programs) stage(`In the container: ${present!.join(', ') || 'none of the common programs'}`)
+    stage(local ? 'Commands are not isolated: they run with your rights and have network access' : 'The container is sealed: no network, no access to other files')
+    // On Windows, "python" may be a stand-in that only opens the Microsoft Store.
+    const looked = local ? ['python', ...PROGRAMS] : PROGRAMS
+    const probe = await box.exec(`for p in ${looked.join(' ')}; do f=$(command -v $p 2>/dev/null) || continue; case "$f" in */WindowsApps/*) $p --version >/dev/null 2>&1 || continue;; esac; echo $p; done; true`, 30_000, { signal: stop })
+    const present = probe.code === 0 ? looked.filter((p) => probe.output.split(/\s+/).includes(p)) : undefined
+    const programs = present && `Of the common programs, it has ${present.join(', ') || 'none'}. It doesn't have ${looked.filter((p) => !present.includes(p)).join(', ') || 'any others'}.`
+    if (programs) stage(`${local ? 'On this computer' : 'In the container'}: ${present!.join(', ') || 'none of the common programs'}`)
     const earlierPatch = earlier && path.join(taskDir(earlier.id), 'changes.patch')
     if (earlier && !earlier.applied && earlier.changes.length && (await fs.stat(earlierPatch!).catch(() => undefined))?.size) {
       await snapshot.addEarlier(earlierPatch!)
@@ -202,21 +200,21 @@ export async function runTask(
 
     const options = { num_ctx: Math.min(16_384, model.context), num_predict: 4096, temperature: 0.2, seed: 42 }
     messages.push(
-      { role: 'system', content: systemPrompt(allow, await projectNotes(snapshot.work)) },
+      { role: 'system', content: systemPrompt(allow, await projectNotes(snapshot.work), local) },
       {
         role: 'user',
         content: [
           earlier && `${await history(earlier.id)}\n\nWhat to do now:`,
           task,
           !files.files.length && 'The folder is empty: this is a new project. Create its files with write_file.',
-          `The container has ${describe(needs)}, without network access, so nothing can be installed.${input.screen ? ' Commands run with a virtual screen, so programs with a window can run. An error in a Tkinter event handler ends the program with exit code 70. Message boxes print their text and answer OK or yes at once, and file dialogs return nothing, so set paths in the program directly.' : ''}`,
+          local ? 'Commands run directly on this computer. Use what is installed.' : `The container has ${describe(needs)}, without network access, so nothing can be installed.${input.screen ? ' Commands run with a virtual screen, so programs with a window can run. An error in a Tkinter event handler ends the program with exit code 70. Message boxes print their text and answer OK or yes at once, and file dialogs return nothing, so set paths in the program directly.' : ''}`,
           programs,
-          check ? `The task is done when this command succeeds: ${check}` : testNote(!!input.screen),
+          check ? `The task is done when this command succeeds: ${check}` : testNote(!!input.screen, place),
         ].filter(Boolean).join('\n\n'),
       },
     )
     // Written before the model starts, so the record can't depend on what it does. Copied, as the messages change later.
-    await save(dir, 'inputs.json', { ...input, image, model, options, messages, ...files })
+    await save(dir, 'inputs.json', { ...input, image: image || undefined, model, options, messages, ...files })
 
     const limit = AbortSignal.timeout(maxMinutes * 60_000)
     const signal = stop ? AbortSignal.any([stop, limit]) : limit
@@ -280,7 +278,7 @@ export async function runTask(
           result.status = 'unverified'
           if (!askedForTest) {
             askedForTest = true
-            next = { stage: 'The model gave no test, so it is asked for one', message: 'You did not give test_command. Write a test that runs what you built, run it, and fix what fails. If the container lacks a program that the test needs, say in summary what is missing.' }
+            next = { stage: 'The model gave no test, so it is asked for one', message: `You did not give test_command. Write a test that runs what you built, run it, and fix what fails. If the ${place} lacks a program that the test needs, say in summary what is missing.` }
           }
         } else result.reason = end.summary
 
@@ -317,7 +315,10 @@ export async function runTask(
     await saveResult(result)
     await fs.rm(path.join(dir, 'running.json'), { force: true })
     // The private history still has every file.
-    await fs.rm(snapshot.work, { recursive: true, force: true, maxRetries: 5 })
+    await fs.rm(snapshot.work, { recursive: true, force: true, maxRetries: 5 }).catch((e) => {
+      // A program the model left running can keep a file open. The rest goes when the record is deleted.
+      if (!local) throw e
+    })
   }
   return result
 }

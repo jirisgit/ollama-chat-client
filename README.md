@@ -78,7 +78,8 @@ changes in your folder before that, and you can take applied changes out again. 
 
 ![A finished task with its result and the changed lines](docs/project.png)
 
-It needs git, [Docker](docs/docker.md) and a model that can use tools. The same works from the command line. See
+It needs git, [Docker](docs/docker.md) and a model that can use tools. You can also choose to work without Docker, but
+then the model's commands run directly on your computer with nothing to isolate them. The same works from the command line. See
 [docs/agent.md](docs/agent.md).
 
 ## Compare models
@@ -110,7 +111,8 @@ and ignored by git.
 - The app only accepts connections from the computer it runs on, and refuses requests from other web sites.
 - Models can only be downloaded from the computer the app runs on. The app can't delete models.
 - The Projects view also only works on the computer the app runs on. It reads the folder you choose, and only writes to it
-  when you press the button that applies or takes out changes. **New folder** makes one empty folder where you are.
+  when you press the button that applies or takes out changes. If you choose to work without Docker, the model's commands
+  are not isolated and could reach any of your files. **New folder** makes one empty folder where you are.
 - Ollama itself has no password. Anyone who can reach its port can use it. Don't make the port reachable from the internet.
 
 ## Development
@@ -137,7 +139,8 @@ npm test        # container tests are skipped if Docker isn't running
   the Projects view
 - `shared/diff.ts`: reads a patch, so the page can show it
 - `server/snapshot.ts`: what goes in and what comes out
-- `server/container.ts`: the sealed container
+- `server/container.ts`: the sealed container; `server/local.ts` stands in for it without Docker
+- `shared/images.ts`: the Docker images to choose from, and how one is picked automatically
 - `server/workspace.ts`, `server/tools.ts`: path checks and the tools the model can call
 - `server/loop.ts`, `server/ollama.ts`: the conversation with the model
 - `benchmark/agent-check.ts`, `benchmark/agent-cases.ts`: the model check and its tasks

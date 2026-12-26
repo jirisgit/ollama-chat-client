@@ -23,13 +23,15 @@ export type Draft = {
   follows: string
   packages: string
   screen: boolean
+  /** Without Docker, directly on this computer. */
+  local: boolean
 }
 
 export const toDraft = (input: TaskInput): Draft => ({
   folder: input.folder, task: input.task, model: input.model, check: input.check ?? '', setup: input.setup ?? '',
   allow: input.allow?.join(', ') ?? '', include: input.include?.join(', ') ?? '', image: input.image ?? '',
   minutes: input.maxMinutes ? String(input.maxMinutes) : '', think: !!input.think, follows: input.follows ?? '',
-  packages: input.packages?.join(', ') ?? '', screen: !!input.screen,
+  packages: input.packages?.join(', ') ?? '', screen: !!input.screen, local: !!input.local,
 })
 
 export const pathList = (text: string) => text.split(',').map((p) => p.trim()).filter(Boolean)
